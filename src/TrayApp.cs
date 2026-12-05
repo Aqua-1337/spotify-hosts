@@ -1,0 +1,629 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace SpotifyHostsTray
+{
+    static class Theme
+    {
+        public static readonly Color Background = Color.FromArgb(17, 20, 25);
+        public static readonly Color Panel = Color.FromArgb(26, 31, 38);
+        public static readonly Color Border = Color.FromArgb(49, 58, 68);
+        public static readonly Color Text = Color.FromArgb(234, 239, 243);
+        public static readonly Color Muted = Color.FromArgb(153, 166, 179);
+        public static readonly Color Green = Color.FromArgb(74, 222, 128);
+        public static readonly Color Amber = Color.FromArgb(251, 191, 36);
+        public static readonly Color Red = Color.FromArgb(248, 113, 113);
+        public static Button Button(string text, bool primary)
+        {
+            var b = new Button { Text = text, AutoSize = true, Height = 36, MinimumSize = new Size(90, 36),
+                Padding = new Padding(12, 3, 12, 3), FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand,
+                BackColor = primary ? Green : Panel, ForeColor = primary ? Background : Text };
+            b.FlatAppearance.BorderColor = primary ? Green : Border; return b;
+        }
+        public static Label Label(string text, float size, Color color)
+        {
+            return new Label { Text = text, ForeColor = color, AutoSize = true,
+                Font = new Font("Segoe UI", size), Margin = new Padding(0, 0, 0, 10) };
+        }
+        public static TextBox TextBox(bool multiline)
+        {
+            return new TextBox { BackColor = Background, ForeColor = Text, BorderStyle = BorderStyle.FixedSingle,
+                Multiline = multiline, ScrollBars = multiline ? ScrollBars.Vertical : ScrollBars.None,
+                Font = new Font("Consolas", 10), Dock = DockStyle.Fill };
+        }
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
+        public static Icon Icon(Color color)
+        {
+            using (var bitmap = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bitmap)) {
+                g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Color.Transparent);
+                using (var brush = new SolidBrush(Color.FromArgb(24, 29, 35))) g.FillEllipse(brush, 1, 1, 30, 30);
+                using (var pen = new Pen(color, 2.5f)) {
+                    g.DrawArc(pen, 7, 7, 18, 15, 205, 130);
+                    g.DrawArc(pen, 10, 12, 12, 10, 205, 130);
+                }
+                using (var brush = new SolidBrush(color)) g.FillEllipse(brush, 14, 21, 4, 4);
+                IntPtr handle = bitmap.GetHicon();
+                try { using (var borrowed = System.Drawing.Icon.FromHandle(handle)) return (Icon)borrowed.Clone(); }
+                finally { DestroyIcon(handle); }
+            }
+        }
+    }
+
+    class TrayContext : ApplicationContext
+    {
+        public Settings Settings;
+        public bool Installed;
+        public bool Busy;
+        public bool Applying;
+        public bool Exiting;
+        public bool HasError;
+        public bool HasWarning;
+        public string Status = "Ожидание проверки";
+        public string Detail = "Проверяется сетевой маршрут; статус Discord проверяется в самом Discord.";
+        public DateTime NextCheck = DateTime.Now.AddSeconds(15);
+        public readonly List<ProbeResult> Results = new List<ProbeResult>();
+        public event Action Changed;
+        readonly NotifyIcon tray;
+        readonly ContextMenuStrip menu;
+        readonly ToolStripMenuItem checkItem, cancelItem, pauseItem, disableItem, restoreItem;
+        readonly System.Windows.Forms.Timer timer;
+        readonly Control dispatcher = new Control();
+        CancellationTokenSource cancellation;
+        MainForm form;
+        int failures;
+        int iconState = -1;
+
+        public TrayContext(bool show)
+        {
+            dispatcher.CreateControl();
+            Settings = Program.Preview ? new Settings() : Settings.Load();
+            Installed = !Program.Preview && Integration.Installed;
+            if (!Installed && !Program.Preview) {
+                Status = "Нужна первоначальная настройка";
+                Detail = "Откройте настройки и установите фоновый помощник для автоматической записи hosts.";
+                NextCheck = DateTime.MaxValue;
+            }
+            if (!Settings.Enabled) { Status = "Автообновление на паузе"; NextCheck = DateTime.MaxValue; }
+            if (!Program.Preview && File.Exists(Paths.UserFile("last-result.json"))) {
+                try {
+                    var previous = Json.Read<ProbeResult>(Paths.UserFile("last-result.json"));
+                    if (previous.Good && previous.Routes != null && previous.Routes.Count>0) {
+                        Results.Add(previous);
+                        Detail = "Последняя проверка: API доступен, обложки " + previous.CoverGood + "/" + previous.CoverTotal + ".";
+                    }
+                } catch (Exception e) { Log.Write("Последний результат: " + e.Message); }
+            }
+            if (String.IsNullOrEmpty(Settings.LastIp)) {
+                try {
+                    string line = HostsText.ExtractSpotify(HostsText.Read(Paths.Hosts).Text).Split('\r', '\n').FirstOrDefault();
+                    if (line != null && Probe.IsPublicV4(line.Split(' ')[0])) Settings.LastIp = line.Split(' ')[0];
+                } catch (Exception e) { Log.Write(e.Message); }
+            }
+            menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Text, ShowImageMargin = false };
+            checkItem = Add("Проверить сейчас", async () => await Check(true));
+            cancelItem = Add("Остановить проверку", Cancel);
+            menu.Items.Add(new ToolStripSeparator());
+            pauseItem = Add("Приостановить автообновление", TogglePause);
+            disableItem = Add("Отключить перенаправления Spotify", async () => await Change("disable", null));
+            restoreItem = Add("Вернуть исходные записи Spotify", async () => await Change("restore", null));
+            menu.Items.Add(new ToolStripSeparator());
+            Add("Настройки", ShowSettings);
+            Add("Открыть журнал", OpenLog);
+            menu.Items.Add(new ToolStripSeparator());
+            Add("Выход", Quit);
+            menu.Opening += (s, e) => UpdateMenu();
+            tray = new NotifyIcon { ContextMenuStrip = menu, Visible = true, Text = "Spotify Hosts · ожидание" };
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowSettings(); };
+            timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            timer.Tick += async (s, e) => {
+                if (Program.ShowEvent.WaitOne(0)) ShowSettings();
+                if (!Program.Preview && Installed && !Busy && Settings.Enabled && DateTime.Now >= NextCheck) await Check(false);
+            };
+            timer.Start();
+            Refresh();
+            if (show) ShowSettings();
+        }
+        ToolStripMenuItem Add(string text, Action action)
+        {
+            var item = new ToolStripMenuItem(text); item.Click += (s, e) => action(); menu.Items.Add(item); return item;
+        }
+        void Dispatch(Action action)
+        {
+            if (dispatcher.IsDisposed || Exiting) return;
+            if (dispatcher.InvokeRequired) dispatcher.BeginInvoke(action); else action();
+        }
+        public void Refresh()
+        {
+            int state = Busy ? 1 : !Settings.Enabled ? 2 : failures > 0 ? 3 : 0;
+            if (state != iconState) {
+                var previous = tray.Icon;
+                tray.Icon = Theme.Icon(state == 0 ? Theme.Green : state == 3 ? Theme.Red : state == 1 ? Theme.Amber : Theme.Muted);
+                if (previous != null) previous.Dispose();
+                iconState = state;
+            }
+            tray.Text = ("Spotify Hosts · " + Status).Substring(0, Math.Min(63, ("Spotify Hosts · " + Status).Length));
+            UpdateMenu();
+            if (Changed != null) Changed();
+        }
+        void UpdateMenu()
+        {
+            checkItem.Enabled = !Busy;
+            cancelItem.Enabled = Busy && !Applying;
+            pauseItem.Text = Settings.Enabled ? "Приостановить автообновление" : "Включить автообновление";
+            pauseItem.Enabled = !Applying;
+            disableItem.Enabled = restoreItem.Enabled = Installed && !Busy && !Program.Preview;
+        }
+        public void ShowSettings()
+        {
+            if (form == null || form.IsDisposed) form = new MainForm(this);
+            form.Show(); form.WindowState = FormWindowState.Normal; form.Activate(); form.RefreshStatus();
+        }
+        public void OpenLog()
+        {
+            string path = Paths.UserFile("activity.log");
+            if (!File.Exists(path)) File.WriteAllText(path, "Spotify Hosts Tray\r\n");
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe"),
+                "\"" + path + "\"") { UseShellExecute = false });
+        }
+        public void TogglePause()
+        {
+            if (Applying) return;
+            Settings.Enabled = !Settings.Enabled;
+            if (!Settings.Enabled) {
+                Cancel(); Status = "Автообновление на паузе";
+                Detail = "Проверки остановлены. Текущие записи hosts остаются."; NextCheck = DateTime.MaxValue;
+            } else { Status = "Автообновление включено"; NextCheck = DateTime.Now.AddSeconds(2); }
+            if (!Program.Preview) Settings.Save();
+            if (form != null) form.SyncMode();
+            Refresh();
+        }
+        public void Cancel()
+        {
+            if (cancellation != null && !Applying) { cancellation.Cancel(); Status = "Остановка проверки…"; Refresh(); }
+        }
+        public async Task Check(bool manual)
+        {
+            if (Busy || Program.Preview) return;
+            if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) {
+                Status = "Ожидание интернета";
+                Detail = "Повторю проверку через минуту. Текущие записи hosts сохранены.";
+                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(1) : DateTime.MaxValue;
+                Refresh(); return;
+            }
+            Busy = true; Applying = false; Results.Clear(); cancellation = new CancellationTokenSource();
+            var token = cancellation.Token;
+            var snapshot = Settings.Copy();
+            HasError = false; HasWarning=false;
+            Status = "Проверяю серверы…"; Detail = "Обновляю списки адресов. Основные подключения и обложки проверяются отдельно.";
+            Refresh();
+            try {
+                Action<ProbeResult> progress=result=>Dispatch(()=>{
+                    Results.RemoveAll(x=>x.Ip==result.Ip); Results.Add(result);
+                    Status=result.CheckingCovers ? "CDN: "+result.CoverGood+"/"+result.CoverTotal+
+                        " · попыток "+result.CoverAttempts+"/"+result.CoverCandidates :
+                        "Проверяю API: "+result.ScanChecked+"/"+result.ScanTotal;
+                    if(result.SearchFinished) Log.Write(result.Ip+": "+result.Detail);
+                    Refresh();
+                });
+                Func<CancellationToken,Task<List<ProbeResult>>> scan=ct=>{
+                    Results.Clear(); Status=manual?"Полная ручная проверка…":"Автоматический поиск полного маршрута…";
+                    Refresh(); return Probe.Discover(snapshot,progress,ct,manual);
+                };
+                var results=manual ? await scan(token) :
+                    await SearchRounds.UntilComplete(scan,(round,error)=>{
+                        var partial=Probe.Best(round,snapshot.LastIp);
+                        failures++;
+                        HasWarning=true;
+                        Status="Полный маршрут пока не найден · повтор через минуту";
+                        Detail=error!=null?error.Message:partial==null?"Нет доступного API. Продолжаю поиск.":
+                            "Лучший результат: обложки "+partial.CoverGood+"/"+partial.CoverTotal+
+                            ". Источники будут обновлены; hosts не изменяется.";
+                        Log.Write(Status+". "+Detail);
+                        if(Settings.NotifyFailures && failures==3) {
+                            tray.BalloonTipTitle="Spotify Hosts";
+                            tray.BalloonTipText="Три прохода не нашли полного маршрута. Поиск продолжается; hosts сохранён.";
+                            tray.ShowBalloonTip(5000);
+                        }
+                        Refresh();
+                    },ct=>Task.Delay(60000,ct),token);
+                token.ThrowIfCancellationRequested();
+                var best=Probe.Best(results,snapshot.LastIp);
+                Settings.LastCheck = DateTime.Now.ToString("dd.MM.yyyy HH:mm");
+                if (best == null) throw new IOException("Ни один сервер не прошёл проверку основных подключений Spotify. Текущий hosts сохранён.");
+                failures = 0;
+                bool complete=Probe.IsComplete(best);
+                HasWarning=!complete;
+                if (complete && snapshot.AutoApply && Settings.Enabled && Installed) {
+                    Applying = true; Status = "Обновляю записи Spotify…"; Refresh();
+                    Detail = await Integration.ChangeHosts("apply", best.Ip, best.WorkingDomains, best.Routes);
+                    Settings.LastIp = best.Ip; Status = "Маршрут применён";
+                    Settings.LastCoverIps = best.Routes.Where(x=>Domains.Covers.Contains(x.Key)).ToDictionary(x=>x.Key,x=>x.Value);
+                    if (best.CoverTotal > 0) Status += " · обложки " + best.CoverGood + "/" + best.CoverTotal;
+                    if (best.SkippedDomains.Length > 0) {
+                        Status += " · есть пропуски";
+                        Detail += " Дополнительных доменов на обычном DNS: " + best.SkippedDomains.Length + ". Подробнее — в результатах.";
+                    }
+                } else {
+                    Status = !complete ? "Проверка завершена частично · обложки "+best.CoverGood+"/"+best.CoverTotal :
+                        Installed ? "Полная проверка завершена · обложки "+best.CoverGood+"/"+best.CoverTotal : "Найден сервер · нужен помощник";
+                    var missing=best.SkippedDomains.Where(x=>Domains.Covers.Contains(x)).ToArray();
+                    Detail = !complete ? "Все доступные адреса проверены. Не найден маршрут: "+String.Join(", ",missing)+
+                        ". Hosts не изменён; частичный результат можно применить вручную." :
+                        Installed ? "Проверены адреса API и CDN. Можно применить выбранный сервер." :
+                        "Для автоматической записи hosts нажмите «Установить помощник» в настройках.";
+                }
+                Log.Write(Status + ". " + Detail);
+                NextCheck = DateTime.Now.AddMinutes(Settings.IntervalMinutes);
+                Settings.Save();
+                Json.Write(Paths.UserFile("last-result.json"),best);
+                if (form != null) form.SelectServer(best.Ip);
+            } catch (OperationCanceledException) {
+                Status = Settings.Enabled ? "Проверка остановлена" : "Автообновление на паузе";
+                Detail = "Изменения hosts не выполнялись.";
+                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Settings.IntervalMinutes) : DateTime.MaxValue;
+            } catch (Exception e) {
+                failures++; HasError = true; Status = "Не удалось обновить маршрут"; Detail = e.Message;
+                Settings.LastCheck = DateTime.Now.ToString("dd.MM.yyyy HH:mm"); Settings.Save();
+                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Math.Min(Settings.IntervalMinutes, failures < 3 ? 2 : 15)) : DateTime.MaxValue;
+                Log.Write(Detail);
+                if (Settings.NotifyFailures && failures == 3) {
+                    tray.BalloonTipTitle = "Spotify Hosts"; tray.BalloonTipText = "Три проверки не удались. Текущие записи сохранены. Подробности — в настройках.";
+                    tray.ShowBalloonTip(5000);
+                }
+            } finally {
+                Busy = false; Applying = false; cancellation.Dispose(); cancellation = null; Refresh();
+            }
+        }
+        public async Task Change(string action, ProbeResult selected)
+        {
+            if (Busy || Program.Preview) return;
+            Busy = Applying = true; Status = "Обновляю hosts…"; Refresh();
+            try {
+                if (action == "apply") {
+                    if (selected == null || !selected.Good) throw new InvalidOperationException("Выберите сервер, прошедший проверку.");
+                    selected = await Probe.CheckCandidate(Settings.Copy(), selected.Ip, selected.Source, Probe.Endpoint, CancellationToken.None);
+                    if (!selected.Good) throw new IOException(selected.Detail);
+                    await CoverRouting.Complete(selected, Settings.Copy(), Results.Select(x=>x.Ip).Distinct().ToArray(), CancellationToken.None);
+                }
+                Detail = await Integration.ChangeHosts(action, selected == null ? null : selected.Ip,
+                    selected == null ? Settings.SelectedDomains : selected.WorkingDomains, selected == null ? null : selected.Routes);
+                if (action == "apply") {
+                    Settings.LastIp = selected.Ip; Status = "Маршрут применён · обложки " + selected.CoverGood + "/" + selected.CoverTotal;
+                    Settings.LastCoverIps = selected.Routes.Where(x=>Domains.Covers.Contains(x.Key)).ToDictionary(x=>x.Key,x=>x.Value);
+                }
+                else {
+                    Settings.Enabled = false; Settings.LastIp = ""; NextCheck = DateTime.MaxValue;
+                    if (form != null) form.SyncMode();
+                    Status = action == "disable" ? "Перенаправления выключены" : "Исходные записи восстановлены";
+                }
+                Settings.Save(); Log.Write(Detail);
+                if (selected != null) Json.Write(Paths.UserFile("last-result.json"),selected);
+                HasError = false;
+            } catch (Exception e) { HasError = true; Status = "Действие не выполнено"; Detail = e.Message; Log.Write(Detail); }
+            finally { Busy = Applying = false; Refresh(); }
+        }
+        public void Quit()
+        {
+            if (Applying) { ShowSettings(); return; }
+            Exiting = true;
+            if (cancellation != null) cancellation.Cancel();
+            timer.Stop(); timer.Dispose(); tray.Visible = false;
+            var icon = tray.Icon; tray.Dispose(); if (icon != null) icon.Dispose();
+            if (form != null) form.Close();
+            dispatcher.Dispose(); ExitThread();
+        }
+    }
+
+    class MainForm : Form
+    {
+        readonly TrayContext app;
+        readonly Label status, detail, schedule, installed;
+        readonly DataGridView grid, sourceGrid;
+        readonly TextBox resultDetail, hostsPreview, logs, addresses;
+        readonly CheckBox enabled, autoApply, notifications, startup, directCovers;
+        readonly NumericUpDown interval, timeout;
+        readonly CheckedListBox domains;
+        readonly Button check, cancel, apply, save, install, off, restore, uninstall;
+        readonly TabControl tabs;
+        bool loading;
+        string displayedResults = "";
+        public MainForm(TrayContext context)
+        {
+            app = context;
+            Text = "Spotify Hosts 1.3" + (Program.Preview ? " · предпросмотр" : "");
+            Icon = Theme.Icon(Theme.Green);
+            Size = new Size(960, 800); MinimumSize = new Size(900, 740);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Background; ForeColor = Theme.Text; Font = new Font("Segoe UI", 10);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            var header = new Panel { Dock = DockStyle.Top, Height = 110, Padding = new Padding(26, 18, 26, 12) };
+            var title = Theme.Label("Spotify Hosts", 24, Theme.Text); title.Font = new Font("Segoe UI Semibold", 24);
+            title.Location = new Point(26, 15); header.Controls.Add(title);
+            var subtitle = Theme.Label("Подключение Spotify · управление из системного трея", 10, Theme.Muted);
+            subtitle.Location = new Point(28, 68); header.Controls.Add(subtitle);
+            var badge = Theme.Label("●  В СИСТЕМНОМ ТРЕЕ", 9, Theme.Green);
+            header.Controls.Add(badge);
+            header.Resize += (s, e) => badge.Location = new Point(header.ClientSize.Width - badge.Width - 26, 34);
+            tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(20, 9) };
+            var overview = Page("Обзор"); var options = Page("Настройки"); var routing = Page("Домены и IP");
+            var sourcePage=Page("Источники"); var history = Page("Журнал");
+            tabs.TabPages.AddRange(new[] { overview, options, routing, sourcePage, history });
+            var content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(22, 0, 22, 18) };
+            content.Controls.Add(tabs); Controls.Add(content); Controls.Add(header);
+
+            var home = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(16) };
+            home.RowStyles.Add(new RowStyle(SizeType.Absolute, 37)); home.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
+            home.RowStyles.Add(new RowStyle(SizeType.Absolute, 37)); home.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            home.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); home.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+            home.RowStyles.Add(new RowStyle(SizeType.Absolute, 85));
+            status = Theme.Label("", 16, Theme.Green); status.Dock = DockStyle.Fill;
+            detail = Theme.Label("", 10, Theme.Muted); detail.AutoSize = false; detail.Dock = DockStyle.Fill;
+            schedule = Theme.Label("", 9, Theme.Muted); schedule.Dock = DockStyle.Fill;
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            check = Theme.Button("Проверить сейчас", true); check.Click += async (s, e) => await app.Check(true);
+            cancel = Theme.Button("Остановить", false); cancel.Click += (s, e) => app.Cancel();
+            apply = Theme.Button("Применить выбранный", false); apply.Click += async (s, e) => await app.Change("apply", Selected());
+            actions.Controls.AddRange(new Control[] { check, cancel, apply });
+            grid = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect = false, BackgroundColor = Theme.Background, BorderStyle = BorderStyle.None, EnableHeadersVisualStyles = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, GridColor = Theme.Border };
+            grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.Panel; grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
+            grid.ColumnHeadersHeight = 34;
+            grid.DefaultCellStyle.BackColor = Theme.Background; grid.DefaultCellStyle.ForeColor = Theme.Text;
+            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(40, 64, 55); grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
+            grid.RowTemplate.Height = 31;
+            grid.Columns.Add("ip", "Сервер"); grid.Columns.Add("source", "Источник"); grid.Columns.Add("state", "Результат"); grid.Columns.Add("time", "Время");
+            grid.Columns[2].FillWeight = 150; grid.Columns[3].FillWeight = 55;
+            grid.SelectionChanged += (s, e) => { var row = Selected(); if (resultDetail != null) resultDetail.Text = row == null ? "" : row.Detail; if (apply != null) apply.Enabled = !app.Busy && row != null && row.Good && app.Installed; };
+            resultDetail = Theme.TextBox(true); resultDetail.ReadOnly = true;
+            hostsPreview = Theme.TextBox(true); hostsPreview.ReadOnly = true;
+            home.Controls.Add(status, 0, 0); home.Controls.Add(detail, 0, 1); home.Controls.Add(schedule, 0, 2);
+            home.Controls.Add(actions, 0, 3); home.Controls.Add(grid, 0, 4); home.Controls.Add(resultDetail, 0, 5); home.Controls.Add(hostsPreview, 0, 6);
+            overview.Controls.Add(home);
+
+            var settings = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                AutoScroll = true, Padding = new Padding(20) };
+            installed = Theme.Label("", 11, Theme.Text); settings.Controls.Add(installed);
+            install = Theme.Button("Установить помощник и включить автозапуск", true);
+            install.Click += async (s, e) => {
+                install.Enabled = false;
+                try {
+                    await Integration.Install(); app.Installed = Integration.Installed;
+                    startup.Checked = Integration.Startup; app.Status = "Помощник установлен";
+                    app.Detail = "Автозапуск включён. Проверка и обновление hosts выполняются автоматически.";
+                    app.NextCheck = DateTime.Now.AddSeconds(2);
+                } catch (System.ComponentModel.Win32Exception ex) { app.Detail = ex.NativeErrorCode == 1223 ? "Запрос Windows отменён. Настройки системы не изменены." : ex.Message; }
+                catch (Exception ex) { app.Detail = ex.Message; }
+                finally { app.Refresh(); }
+            };
+            settings.Controls.Add(install);
+            settings.Controls.Add(Theme.Label("Один запрос прав Windows. Само приложение работает без повышения прав.", 9, Theme.Muted));
+            enabled = CheckBox("Автоматически проверять серверы"); autoApply = CheckBox("Автоматически применять проверенный маршрут");
+            startup = CheckBox("Запускать в трее при входе в Windows"); notifications = CheckBox("Уведомить после трёх неудачных проверок подряд");
+            directCovers = CheckBox("Подбирать адрес CDN отдельно для каждого домена обложек");
+            settings.Controls.AddRange(new Control[] { enabled, autoApply, startup, notifications, directCovers });
+            settings.Controls.Add(Theme.Label("Источники включаются и редактируются на вкладке «Источники».\nАвтопоиск продолжается до полного результата; ручной проверяет все адреса.",9,Theme.Muted));
+            var timing = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 15, 0, 15) };
+            interval = new NumericUpDown { Minimum = 15, Maximum = 1440, Increment = 15, Width = 85, BackColor = Theme.Background, ForeColor = Theme.Text };
+            timeout = new NumericUpDown { Minimum = 3, Maximum = 20, Width = 65, BackColor = Theme.Background, ForeColor = Theme.Text };
+            timing.Controls.AddRange(new Control[] { Theme.Label("Проверять каждые, мин.", 10, Theme.Text), interval,
+                Theme.Label("   Тайм-аут этапа, сек.", 10, Theme.Text), timeout }); settings.Controls.Add(timing);
+            save = Theme.Button("Сохранить настройки", true); save.Click += (s, e) => Save();
+            settings.Controls.Add(save);
+            settings.Controls.Add(Theme.Label("Пауза сохраняет текущий hosts. Отключение убирает перенаправления Spotify.", 9, Theme.Muted));
+            off = Theme.Button("Отключить перенаправления Spotify", false); off.Click += async (s, e) => { await app.Change("disable", null); LoadSettings(); };
+            restore = Theme.Button("Вернуть исходные записи Spotify", false); restore.Click += async (s, e) => { await app.Change("restore", null); LoadSettings(); };
+            settings.Controls.Add(off); settings.Controls.Add(restore);
+            uninstall = Theme.Button("Убрать помощник и автозапуск", false);
+            uninstall.Click += async (s, e) => {
+                if (app.Busy || Program.Preview) return;
+                app.Settings.Enabled = false; app.NextCheck = DateTime.MaxValue; app.Settings.Save(); SyncMode();
+                app.Busy = true; app.Refresh();
+                try {
+                    await Integration.Uninstall(); app.Installed = Integration.Installed;
+                    app.Status = "Помощник и автозапуск отключены";
+                    app.Detail = "Записи hosts и резервные копии сохранены. Чтобы убрать перенаправления, установите помощник снова и нажмите «Отключить».";
+                    startup.Checked = Integration.Startup;
+                } catch (Exception ex) { app.Detail = ex.Message; }
+                finally { app.Busy = false; app.Refresh(); }
+            };
+            settings.Controls.Add(uninstall);
+            settings.Controls.Add(Theme.Label("Закрытие окна сворачивает в трей. «Выход» завершает приложение, сохраняя hosts.", 9, Theme.Muted));
+            options.Controls.Add(settings);
+
+            var routes = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2, RowCount = 5 };
+            routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            routes.RowStyles.Add(new RowStyle(SizeType.Absolute, 44)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
+            routes.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
+            routes.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
+            var presets = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            var recommended = Theme.Button("Основные + обложки", true);
+            var coreOnly = Theme.Button("Только основные", false);
+            recommended.Click += (s, e) => SelectDomains(Domains.Recommended);
+            coreOnly.Click += (s, e) => SelectDomains(Domains.Default);
+            presets.Controls.AddRange(new Control[] { recommended, coreOnly });
+            routes.Controls.Add(presets, 0, 0); routes.SetColumnSpan(presets, 2);
+            domains = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, BackColor = Theme.Background, ForeColor = Theme.Text,
+                BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 10), IntegralHeight = false };
+            foreach (string domain in Domains.Allowed) domains.Items.Add(domain);
+            routes.Controls.Add(domains, 0, 1); routes.SetColumnSpan(domains, 2);
+            var ipTitle=Theme.Label("Дополнительные IPv4 — по одному на строку",10,Theme.Text);
+            routes.Controls.Add(ipTitle,0,2); routes.SetColumnSpan(ipTitle,2);
+            addresses = Theme.TextBox(true);
+            routes.Controls.Add(addresses,0,3); routes.SetColumnSpan(addresses,2);
+            var routeHint = Theme.Label("API и каждый CDN могут использовать разные IP. DNS Windows не изменяется.\nДля каждого CDN проверяются две обложки. Прокси применяется только после проверки.\nПосле выбора профиля нажмите «Сохранить настройки» на вкладке «Настройки».", 9, Theme.Muted);
+            routes.Controls.Add(routeHint, 0, 4); routes.SetColumnSpan(routeHint, 2);
+            routing.Controls.Add(routes);
+            var sourceLayout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=3 };
+            sourceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
+            sourceLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            sourceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,56));
+            var sourceActions=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=false };
+            var sourceAdd=Theme.Button("Добавить",false); var sourceRemove=Theme.Button("Удалить",false);
+            var sourceDefaults=Theme.Button("Стандартные",false); var sourceSave=Theme.Button("Сохранить источники",true);
+            sourceActions.Controls.AddRange(new Control[]{sourceAdd,sourceRemove,sourceDefaults,sourceSave});
+            sourceGrid=new DataGridView { Dock=DockStyle.Fill,AllowUserToAddRows=false,AllowUserToDeleteRows=false,
+                RowHeadersVisible=false,BackgroundColor=Theme.Background,GridColor=Theme.Border,
+                EnableHeadersVisualStyles=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,
+                MultiSelect=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill };
+            sourceGrid.DefaultCellStyle.BackColor=Theme.Background; sourceGrid.DefaultCellStyle.ForeColor=Theme.Text;
+            sourceGrid.DefaultCellStyle.SelectionBackColor=Color.FromArgb(40,64,55);
+            sourceGrid.DefaultCellStyle.SelectionForeColor=Theme.Text;
+            sourceGrid.ColumnHeadersDefaultCellStyle.BackColor=Theme.Panel; sourceGrid.ColumnHeadersDefaultCellStyle.ForeColor=Theme.Text;
+            sourceGrid.RowTemplate.Height=32;
+            sourceGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name="on",HeaderText="Вкл.",FillWeight=30 });
+            sourceGrid.Columns.Add(new DataGridViewTextBoxColumn { Name="name",HeaderText="Название",FillWeight=75 });
+            var kindColumn=new DataGridViewComboBoxColumn { Name="kind",HeaderText="Тип",FillWeight=95,FlatStyle=FlatStyle.Flat };
+            kindColumn.Items.AddRange(SourceCatalog.Labels); sourceGrid.Columns.Add(kindColumn);
+            sourceGrid.Columns.Add(new DataGridViewTextBoxColumn { Name="address",HeaderText="Адрес / URL",FillWeight=180 });
+            sourceGrid.Columns.Add(new DataGridViewTextBoxColumn { Name="result",HeaderText="Последний ответ",ReadOnly=true,FillWeight=80 });
+            sourceGrid.CurrentCellDirtyStateChanged+=(s,e)=>{if(sourceGrid.IsCurrentCellDirty) sourceGrid.CommitEdit(DataGridViewDataErrorContexts.Commit);};
+            sourceAdd.Click+=(s,e)=>{if(!app.Busy) AddSourceRow(new SourceSpec { Id=Guid.NewGuid().ToString("N"),Name="New source",Kind="hosts",Address="" });};
+            sourceRemove.Click+=(s,e)=>{if(!app.Busy && sourceGrid.CurrentRow!=null) sourceGrid.Rows.Remove(sourceGrid.CurrentRow);};
+            sourceDefaults.Click+=(s,e)=>{if(!app.Busy) LoadSources(SourceCatalog.Defaults());};
+            sourceSave.Click+=(s,e)=>Save();
+            sourceLayout.Controls.Add(sourceActions,0,0); sourceLayout.Controls.Add(sourceGrid,0,1);
+            sourceLayout.Controls.Add(Theme.Label("Здесь показаны все источники: списки hosts, Smart DNS, DNS-пулы и обычные DNS для CDN.\nУ каждого источника свой переключатель. Изменения вступают в силу после сохранения.",9,Theme.Muted),0,2);
+            sourcePage.Controls.Add(sourceLayout);
+            logs = Theme.TextBox(true); logs.ReadOnly = true; history.Padding = new Padding(16); history.Controls.Add(logs);
+            tabs.SelectedIndexChanged += (s, e) => {
+                if (tabs.SelectedIndex == 4) {
+                    try { logs.Text = File.Exists(Paths.UserFile("activity.log")) ? File.ReadAllText(Paths.UserFile("activity.log")) : "Проверок пока нет."; }
+                    catch (Exception ex) { logs.Text = ex.Message; }
+                }
+            };
+            app.Changed += RefreshStatus; FormClosed += (s, e) => { app.Changed -= RefreshStatus; if (Icon != null) Icon.Dispose(); };
+            FormClosing += (s, e) => { if (!app.Exiting) { e.Cancel = true; Hide(); } };
+            LoadSettings();
+            if (!Program.Preview && !app.Installed) tabs.SelectedIndex = 1;
+            RefreshStatus();
+        }
+        static TabPage Page(string name) { return new TabPage(name) { BackColor = Theme.Panel, ForeColor = Theme.Text }; }
+        static CheckBox CheckBox(string text)
+        {
+            return new CheckBox { Text = text, AutoSize = true, ForeColor = Theme.Text, Margin = new Padding(0, 7, 0, 7) };
+        }
+        ProbeResult Selected() { return grid.CurrentRow == null ? null : grid.CurrentRow.Tag as ProbeResult; }
+        void LoadSettings()
+        {
+            loading = true;
+            enabled.Checked = app.Settings.Enabled; autoApply.Checked = app.Settings.AutoApply; notifications.Checked = app.Settings.NotifyFailures;
+            directCovers.Checked = app.Settings.DirectCovers;
+            startup.Checked = !Program.Preview && Integration.Startup;
+            interval.Value = app.Settings.IntervalMinutes; timeout.Value = app.Settings.TimeoutSeconds;
+            LoadSources(app.Settings.SourceEntries);
+            addresses.Text = String.Join(Environment.NewLine, app.Settings.ExtraIps);
+            for (int i = 0; i < domains.Items.Count; i++) domains.SetItemChecked(i, app.Settings.SelectedDomains.Contains(domains.Items[i].ToString()));
+            loading = false;
+        }
+        public void SyncMode() { enabled.Checked = app.Settings.Enabled; }
+        void AddSourceRow(SourceSpec source)
+        {
+            int index=sourceGrid.Rows.Add(source.Enabled,source.Name,SourceCatalog.Label(source.Kind),source.Address,"Ещё не проверялся");
+            sourceGrid.Rows[index].Tag=source.Id;
+        }
+        void LoadSources(IEnumerable<SourceSpec> entries)
+        {
+            sourceGrid.Rows.Clear(); foreach(var source in entries) AddSourceRow(source);
+        }
+        public void SelectServer(string ip)
+        {
+            foreach (DataGridViewRow row in grid.Rows) {
+                var candidate = row.Tag as ProbeResult;
+                if (candidate != null && candidate.Ip == ip) {
+                    grid.ClearSelection(); grid.CurrentCell = row.Cells[0]; row.Selected = true;
+                    resultDetail.Text = candidate.Detail; break;
+                }
+            }
+        }
+        void SelectDomains(string[] selection)
+        {
+            for (int i = 0; i < domains.Items.Count; i++) domains.SetItemChecked(i, selection.Contains(domains.Items[i].ToString()));
+        }
+        void Save()
+        {
+            if (loading || app.Busy) return;
+            try {
+                var value = app.Settings.Copy();
+                value.Enabled = enabled.Checked; value.AutoApply = autoApply.Checked; value.NotifyFailures = notifications.Checked;
+                value.DirectCovers = directCovers.Checked;
+                value.IntervalMinutes = (int)interval.Value; value.TimeoutSeconds = (int)timeout.Value;
+                value.SelectedDomains = domains.CheckedItems.Cast<string>().ToArray();
+                sourceGrid.EndEdit();
+                value.SourceEntries=sourceGrid.Rows.Cast<DataGridViewRow>().Select(row=>new SourceSpec {
+                    Id=Convert.ToString(row.Tag),Enabled=Convert.ToBoolean(row.Cells["on"].Value),
+                    Name=Convert.ToString(row.Cells["name"].Value),Kind=SourceCatalog.Kind(Convert.ToString(row.Cells["kind"].Value)),
+                    Address=Convert.ToString(row.Cells["address"].Value)
+                }).ToList();
+                value.ExtraIps = addresses.Lines; value.Validate();
+                if (!Program.Preview) { Integration.Startup = startup.Checked; value.Save(); }
+                app.Settings = value;
+                SourceCatalog.Status.Clear();
+                app.NextCheck = value.Enabled ? DateTime.Now.AddSeconds(2) : DateTime.MaxValue;
+                app.Status = value.Enabled ? "Настройки сохранены" : "Автообновление на паузе";
+                app.Detail = value.Enabled ? "Сейчас проверю маршрут с новыми настройками." : "Текущие записи hosts остаются.";
+                app.Refresh();
+            } catch (Exception e) { MessageBox.Show(e.Message, "Проверьте настройки", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        }
+        public void RefreshStatus()
+        {
+            if (IsDisposed) return;
+            status.Text = Program.Preview ? "Готов к настройке" : app.Status;
+            status.ForeColor = app.HasError ? Theme.Red : app.HasWarning ? Theme.Amber : app.Settings.Enabled ? Theme.Green : Theme.Muted;
+            detail.Text = Program.Preview ? "Пример интерфейса. Предпросмотр не изменяет hosts, автозапуск и настройки." : app.Detail;
+            schedule.Text = "Последняя проверка: " + (String.IsNullOrEmpty(app.Settings.LastCheck) ? "ещё не запускалась" : app.Settings.LastCheck) +
+                "     ·     Следующая: " + (!app.Settings.Enabled ? "пауза" : app.Busy ? "выполняется" :
+                !app.Installed ? "после настройки" : app.NextCheck.ToString("HH:mm"));
+            installed.Text = app.Installed ? "● Помощник установлен · автоматическая запись доступна" : "○ Фоновый помощник ещё не установлен";
+            install.Text = app.Installed ? "Обновить установленный помощник" : "Установить помощник и включить автозапуск";
+            install.Enabled = !app.Busy && !Program.Preview; save.Enabled = !app.Busy;
+            off.Enabled = restore.Enabled = uninstall.Enabled = app.Installed && !app.Busy && !Program.Preview;
+            startup.Enabled = app.Installed && !app.Busy;
+            check.Enabled = !app.Busy && !Program.Preview; cancel.Enabled = app.Busy && !app.Applying;
+            var selected = Selected();
+            apply.Enabled = !app.Busy && app.Installed && selected != null && selected.Good && !Program.Preview;
+            apply.Text=selected!=null && !Probe.IsComplete(selected)?"Применить частично":"Применить выбранный";
+            sourceGrid.ReadOnly=app.Busy;
+            foreach(DataGridViewRow row in sourceGrid.Rows) {
+                string response;
+                row.Cells["result"].Value=!Convert.ToBoolean(row.Cells["on"].Value)?"Отключён":
+                    SourceCatalog.Status.TryGetValue(Convert.ToString(row.Tag),out response)?response:"Ещё не проверялся";
+            }
+            string signature = String.Join("|",app.Results.Select(r=>r.Ip+":"+r.Detail+":"+r.CoverGood+":"+r.CoverTotal));
+            if (displayedResults != signature) {
+                displayedResults = signature;
+                string selectedIp = selected == null ? null : selected.Ip;
+                grid.Rows.Clear();
+                foreach (var result in app.Results) {
+                    string summary = !result.Good ? "Не прошёл" : result.CheckingCovers ? "API ОК · проверяю CDN" :
+                        result.CoverTotal > 0 && !result.CoverCheckComplete ? "API ОК · CDN не проверены" :
+                        result.CoverTotal > 0 ? "API ОК · обложки " + result.CoverGood + "/" + result.CoverTotal :
+                        "Проверено: " + result.WorkingDomains.Length + " доменов";
+                    int index = grid.Rows.Add(result.Ip, result.Source, summary, (result.Milliseconds / 1000.0).ToString("0.0") + " с");
+                    grid.Rows[index].Tag = result; grid.Rows[index].Cells[2].Style.ForeColor = result.Good ?
+                        result.SkippedDomains.Length == 0 ? Theme.Green : Theme.Amber : Theme.Red;
+                    grid.Rows[index].Cells[2].ToolTipText = result.Detail;
+                    if (result.Ip == selectedIp) grid.Rows[index].Selected = true;
+                }
+                var current = Selected();
+                resultDetail.Text = current == null ? "" : current.Detail;
+            }
+            try {
+                string entries = HostsText.ExtractSpotify(HostsText.Read(Paths.Hosts).Text);
+                string text = "Текущие записи Spotify в hosts:\r\n" + (entries.Length == 0 ? "Нет перенаправлений — используется обычный DNS." : entries);
+                if (hostsPreview.Text != text) hostsPreview.Text = text;
+            } catch (Exception e) { hostsPreview.Text = e.Message; }
+        }
+    }
+}

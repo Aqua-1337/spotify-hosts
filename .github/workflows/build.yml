@@ -1,0 +1,75 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build, test and package
+        shell: powershell
+        run: .\package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SpotifyHosts
+          path: |
+            dist/*.exe
+            dist/*.config
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: SpotifyHosts
+          path: dist
+      - name: Publish release with ready-to-run files
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fileVersion = [version][System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'dist\SpotifyHosts.exe')).FileVersion
+          $packageVersion = '{0}.{1}.{2}' -f $fileVersion.Major, $fileVersion.Minor, $fileVersion.Build
+          $expectedTag = 'v' + $packageVersion
+          $isTagPush = $env:GITHUB_REF.StartsWith('refs/tags/')
+          if ($isTagPush -and $env:RELEASE_TAG -ne $expectedTag) { throw 'Tag and executable versions differ.' }
+          $releaseUri = $env:GITHUB_API_URL + '/repos/' + $env:GH_REPO + '/releases/tags/' + $expectedTag
+          $existingRelease = $null
+          try {
+            $existingRelease = Invoke-RestMethod -Uri $releaseUri -Headers @{ Authorization=('Bearer ' + $env:GH_TOKEN); Accept='application/vnd.github+json' }
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
+          }
+          if ($existingRelease) {
+            Write-Output ('Release ' + $expectedTag + ' already exists; keeping its files.')
+            exit 0
+          }
+          $assets = @(Get-ChildItem -LiteralPath 'dist' -File | Select-Object -ExpandProperty FullName)
+          $tagArguments = @()
+          if ($isTagPush) { $tagArguments = @('--verify-tag') }
+          & gh release create $expectedTag @assets @tagArguments --target $env:GITHUB_SHA --title ('Spotify Hosts ' + $packageVersion) --notes-file RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
