@@ -66,15 +66,8 @@ jobs:
             if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
           }
           if ($existingRelease) {
-            # Replace only the original release explicitly selected by the owner.
-            if ($env:GH_REPO -eq 'Aqua-1337/spotify-hosts' -and $expectedTag -eq 'v1.3.0' -and $existingRelease.id -eq 470629351) {
-              & gh release delete $expectedTag --yes --cleanup-tag
-              if ($LASTEXITCODE -ne 0) { throw 'Removal of the selected old release failed.' }
-              $isTagPush = $false
-            } else {
-              Write-Output ('Release ' + $expectedTag + ' already exists; keeping its files.')
-              exit 0
-            }
+            Write-Output ('Release ' + $expectedTag + ' already exists; keeping its files.')
+            exit 0
           }
           $assetPaths = @($assets | Select-Object -ExpandProperty FullName)
           $tagArguments = @()
