@@ -215,13 +215,6 @@ GitHub Actions собирает и проверяет проект на push/PR.
 Spotify Hosts — отдельная реализация с проверкой маршрутов API и CDN.
 Сторонние интерфейсы и файлы программ в состав проекта не включены.
 
-- [Flowseal: обсуждение #1136](https://github.com/Flowseal/zapret-discord-youtube/issues/1136)
-  и [списки адресов #12444](https://github.com/Flowseal/zapret-discord-youtube/discussions/12444)
-  — сведения о проблеме и опубликованные кандидаты.
-- [zeegro/Spotify-status-on-Discord-in-Russia](https://github.com/zeegro/Spotify-status-on-Discord-in-Russia)
-  — связанный проект со скриптами обновления hosts.
-- [swd3k/spotify-discord-fixer](https://github.com/swd3k/spotify-discord-fixer)
-  — альтернативное приложение с похожим назначением.
 - [ImMALWARE/dns.malw.link](https://github.com/ImMALWARE/dns.malw.link)
   и [Internet-Helper/GeoHideDNS](https://github.com/Internet-Helper/GeoHideDNS)
   — источники публичных списков сетевых адресов.
