@@ -10,21 +10,17 @@ $fileVersion = [version][System.Diagnostics.FileVersionInfo]::GetVersionInfo($bu
 $packageVersion = '{0}.{1}.{2}' -f $fileVersion.Major, $fileVersion.Minor, $fileVersion.Build
 $distDir = Join-Path $projectDir 'dist'
 $stageDir = Join-Path $distDir ('package-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+$archiveName = 'SpotifyHosts-' + $packageVersion
+$packageDir = Join-Path $stageDir $archiveName
+New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
 try {
-    Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stageDir 'SpotifyHosts.exe')
-    Copy-Item -LiteralPath (Join-Path $projectDir 'SpotifyHostsTray.exe.config') -Destination (Join-Path $stageDir 'SpotifyHosts.exe.config')
-    foreach ($documentName in @('README.md', 'AUTHORS.md', 'CHANGELOG.md')) {
-        Copy-Item -LiteralPath (Join-Path $projectDir $documentName) -Destination $stageDir
-    }
-    if (Test-Path -LiteralPath (Join-Path $projectDir 'LICENSE')) {
-        Copy-Item -LiteralPath (Join-Path $projectDir 'LICENSE') -Destination $stageDir
-    }
-    Copy-Item -LiteralPath (Join-Path $projectDir 'docs') -Destination $stageDir -Recurse
-    $zipPath = Join-Path $distDir ('SpotifyHosts-' + $packageVersion + '.zip')
-    Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -Force
+    Copy-Item -LiteralPath $builtExe -Destination (Join-Path $packageDir 'SpotifyHosts.exe')
+    Copy-Item -LiteralPath (Join-Path $projectDir 'SpotifyHostsTray.exe.config') -Destination (Join-Path $packageDir 'SpotifyHosts.exe.config')
+    Copy-Item -LiteralPath (Join-Path $projectDir 'LICENSE') -Destination $packageDir
+    $zipPath = Join-Path $distDir ($archiveName + '.zip')
+    Compress-Archive -LiteralPath $packageDir -DestinationPath $zipPath -Force
     foreach ($assetName in @('SpotifyHosts.exe', 'SpotifyHosts.exe.config')) {
-        Copy-Item -LiteralPath (Join-Path $stageDir $assetName) -Destination $distDir -Force
+        Copy-Item -LiteralPath (Join-Path $packageDir $assetName) -Destination $distDir -Force
     }
     if ($env:GITHUB_OUTPUT) {
         [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT,
