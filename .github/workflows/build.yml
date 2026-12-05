@@ -18,16 +18,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Build, test and package
+        id: package
         shell: powershell
         run: .\package.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: SpotifyHosts
-          path: |
-            dist/*.exe
-            dist/*.config
-            dist/*.zip
-            dist/SHA256SUMS.txt
+          path: ${{ steps.package.outputs.archive_path }}
           if-no-files-found: error
 
   release:
@@ -36,6 +33,9 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+    concurrency:
+      group: spotify-hosts-release
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
@@ -52,8 +52,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $fileVersion = [version][System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'dist\SpotifyHosts.exe')).FileVersion
-          $packageVersion = '{0}.{1}.{2}' -f $fileVersion.Major, $fileVersion.Minor, $fileVersion.Build
+          $assets = @(Get-ChildItem -LiteralPath 'dist' -File -Filter '*.zip')
+          if ($assets.Count -ne 1 -or $assets[0].Name -notmatch '^SpotifyHosts-(\d+\.\d+\.\d+)\.zip$') { throw 'Expected one application ZIP.' }
+          $packageVersion = $Matches[1]
           $expectedTag = 'v' + $packageVersion
           $isTagPush = $env:GITHUB_REF.StartsWith('refs/tags/')
           if ($isTagPush -and $env:RELEASE_TAG -ne $expectedTag) { throw 'Tag and executable versions differ.' }
@@ -65,11 +66,18 @@ jobs:
             if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
           }
           if ($existingRelease) {
-            Write-Output ('Release ' + $expectedTag + ' already exists; keeping its files.')
-            exit 0
+            # Replace only the original release explicitly selected by the owner.
+            if ($env:GH_REPO -eq 'Aqua-1337/spotify-hosts' -and $expectedTag -eq 'v1.3.0' -and $existingRelease.id -eq 470629351) {
+              & gh release delete $expectedTag --yes --cleanup-tag
+              if ($LASTEXITCODE -ne 0) { throw 'Removal of the selected old release failed.' }
+              $isTagPush = $false
+            } else {
+              Write-Output ('Release ' + $expectedTag + ' already exists; keeping its files.')
+              exit 0
+            }
           }
-          $assets = @(Get-ChildItem -LiteralPath 'dist' -File | Select-Object -ExpandProperty FullName)
+          $assetPaths = @($assets | Select-Object -ExpandProperty FullName)
           $tagArguments = @()
           if ($isTagPush) { $tagArguments = @('--verify-tag') }
-          & gh release create $expectedTag @assets @tagArguments --target $env:GITHUB_SHA --title ('Spotify Hosts ' + $packageVersion) --notes-file RELEASE_NOTES.md
+          & gh release create $expectedTag @assetPaths @tagArguments --target $env:GITHUB_SHA --title ('Spotify Hosts ' + $packageVersion) --notes-file RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }

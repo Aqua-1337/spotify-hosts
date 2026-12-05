@@ -26,19 +26,10 @@ try {
     foreach ($assetName in @('SpotifyHosts.exe', 'SpotifyHosts.exe.config')) {
         Copy-Item -LiteralPath (Join-Path $stageDir $assetName) -Destination $distDir -Force
     }
-    $sourceZipPath = Join-Path $distDir ('SpotifyHosts-Source-' + $packageVersion + '.zip')
-    $sourceFiles = @('src', 'tests', 'docs', '.github', '.gitignore', '.gitattributes',
-        'build.ps1', 'package.ps1', 'app.manifest', 'SpotifyHostsTray.exe.config',
-        'README.md', 'AUTHORS.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'LICENSE') |
-        ForEach-Object { Join-Path $projectDir $_ }
-    Compress-Archive -LiteralPath $sourceFiles -DestinationPath $sourceZipPath -Force
-    $assetPaths = @((Join-Path $distDir 'SpotifyHosts.exe'),
-        (Join-Path $distDir 'SpotifyHosts.exe.config'), $zipPath, $sourceZipPath)
-    $hashLines = @($assetPaths | ForEach-Object {
-        $assetHash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
-        $assetHash + '  ' + [System.IO.Path]::GetFileName($_)
-    })
-    [System.IO.File]::WriteAllLines((Join-Path $distDir 'SHA256SUMS.txt'), $hashLines, [System.Text.Encoding]::ASCII)
+    if ($env:GITHUB_OUTPUT) {
+        [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT,
+            'archive_path=' + $zipPath + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
+    }
     Write-Output ('Packaged Spotify Hosts ' + $packageVersion + ': ' + $distDir)
 } finally {
     $resolvedStage = [System.IO.Path]::GetFullPath($stageDir)
