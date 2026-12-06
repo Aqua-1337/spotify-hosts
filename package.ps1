@@ -1,10 +1,10 @@
-param([switch]$SkipBuild)
+param([switch]$SkipBuild, [string]$BuildDirectory = 'release\package-build')
 
 $ErrorActionPreference = 'Stop'
 $projectDir = $PSScriptRoot
-if (-not $SkipBuild) { & (Join-Path $projectDir 'build.ps1') -OutputDirectory 'release\package-build' }
+if (-not $SkipBuild) { & (Join-Path $projectDir 'build.ps1') -OutputDirectory $BuildDirectory }
 
-$builtExe = Join-Path $projectDir 'release\package-build\SpotifyHostsTray.exe'
+$builtExe = Join-Path (Join-Path $projectDir $BuildDirectory) 'SpotifyHosts.exe'
 if (-not (Test-Path -LiteralPath $builtExe)) { throw 'Run build.ps1 first.' }
 $fileVersion = [version][System.Diagnostics.FileVersionInfo]::GetVersionInfo($builtExe).FileVersion
 $packageVersion = '{0}.{1}.{2}' -f $fileVersion.Major, $fileVersion.Minor, $fileVersion.Build
@@ -15,11 +15,11 @@ $packageDir = Join-Path $stageDir $archiveName
 New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
 try {
     Copy-Item -LiteralPath $builtExe -Destination (Join-Path $packageDir 'SpotifyHosts.exe')
-    Copy-Item -LiteralPath (Join-Path $projectDir 'SpotifyHostsTray.exe.config') -Destination (Join-Path $packageDir 'SpotifyHosts.exe.config')
+    Copy-Item -LiteralPath (Join-Path $projectDir 'SpotifyHosts.config') -Destination (Join-Path $packageDir 'SpotifyHosts.config')
     Copy-Item -LiteralPath (Join-Path $projectDir 'LICENSE') -Destination $packageDir
     $zipPath = Join-Path $distDir ($archiveName + '.zip')
     Compress-Archive -LiteralPath $packageDir -DestinationPath $zipPath -Force
-    foreach ($assetName in @('SpotifyHosts.exe', 'SpotifyHosts.exe.config')) {
+    foreach ($assetName in @('SpotifyHosts.exe', 'SpotifyHosts.config')) {
         Copy-Item -LiteralPath (Join-Path $packageDir $assetName) -Destination $distDir -Force
     }
     if ($env:GITHUB_OUTPUT) {

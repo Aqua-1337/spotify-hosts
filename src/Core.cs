@@ -22,7 +22,7 @@ namespace SpotifyHostsTray
     static class Paths
     {
         public static readonly string UserData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpotifyHostsTray");
-        public static readonly string InstalledExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Spotify Hosts Tray", "SpotifyHostsTray.exe");
+        public static readonly string InstalledExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Spotify Hosts Tray", InstallLayout.ExecutableName);
         public static readonly string Sid = WindowsIdentity.GetCurrent().User.Value;
         public static readonly string WorkerTask = "SpotifyHostsTray-Worker-" + Sid;
         public static readonly string StartupTask = "SpotifyHostsTray-Startup-" + Sid;
@@ -79,13 +79,14 @@ namespace SpotifyHostsTray
         [DataMember] public bool Enabled = true;
         [DataMember] public bool AutoApply = true;
         [DataMember] public bool NotifyFailures = true;
-        [DataMember] public int Schema = 4;
+        [DataMember] public int Schema = 5;
         [DataMember] public bool PublishedLists = true;
         [DataMember] public bool SmartDns = true;
         [DataMember] public bool DirectCovers = true;
         [DataMember] public Dictionary<string,string> LastCoverIps = new Dictionary<string,string>();
         [DataMember] public List<SourceSpec> SourceEntries = SourceCatalog.Defaults();
         [DataMember] public int IntervalMinutes = 180;
+        [DataMember] public int AutoAttempts = 2;
         [DataMember] public int TimeoutSeconds = 7;
         [DataMember] public string[] SelectedDomains = Domains.Recommended;
         [DataMember] public string[] Sources = { "eu.geohide.ru", "us.geohide.ru", "geohide.ru" };
@@ -93,6 +94,7 @@ namespace SpotifyHostsTray
         [DataMember] public string[] ExtraIps = { "217.60.179.6", "217.144.190.216" };
         [DataMember] public string LastIp = "";
         [DataMember] public string LastCheck = "";
+        [OnDeserializing] void SetMissingDefaults(StreamingContext context) { AutoAttempts=2; }
         public void Validate()
         {
             if (Schema < 2) { PublishedLists = true; Schema = 2; }
@@ -116,6 +118,8 @@ namespace SpotifyHostsTray
                 });
                 Schema=4;
             }
+            if(Schema<5) { AutoAttempts=2; Schema=5; }
+            if(AutoAttempts<0 || AutoAttempts>100) throw new InvalidDataException("Попыток за цикл: от 0 до 100; 0 означает без ограничения.");
             if(SourceEntries.Count>32) throw new InvalidDataException("Допускается не более 32 источников.");
             foreach(var source in SourceEntries) source.Validate();
             if(SourceEntries.Select(x=>x.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=SourceEntries.Count)
@@ -150,7 +154,7 @@ namespace SpotifyHostsTray
                 Schema = Schema, PublishedLists = PublishedLists, SmartDns = SmartDns, DirectCovers = DirectCovers,
                 LastCoverIps = new Dictionary<string,string>(LastCoverIps),
                 SourceEntries=SourceEntries.Select(x=>x.Copy()).ToList(),
-                IntervalMinutes = IntervalMinutes, TimeoutSeconds = TimeoutSeconds, SelectedDomains = SelectedDomains.ToArray(),
+                IntervalMinutes = IntervalMinutes, AutoAttempts=AutoAttempts, TimeoutSeconds = TimeoutSeconds, SelectedDomains = SelectedDomains.ToArray(),
                 Sources = Sources.ToArray(), ExtraIps = ExtraIps.ToArray(), LastIp = LastIp, LastCheck = LastCheck };
         }
     }
@@ -328,7 +332,7 @@ namespace SpotifyHostsTray
             if(sorted.Length==0) return null;
             var first=sorted[0];
             return sorted.FirstOrDefault(x=>x.Ip==currentIp && IsComplete(x)==IsComplete(first) &&
-                x.CoverGood==first.CoverGood && x.WorkingDomains.Length==first.WorkingDomains.Length)??first;
+                x.CoverGood==first.CoverGood)??first;
         }
         public static async Task<List<ProbeResult>> Discover(Settings settings, Action<ProbeResult> progress, CancellationToken token, bool manual=true)
         {

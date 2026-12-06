@@ -11,12 +11,44 @@ namespace SpotifyHostsTray
         public static bool Preview;
         static Mutex instance;
         public static EventWaitHandle ShowEvent;
+        public static EventWaitHandle ExitEvent;
         [STAThread]
         public static int Main(string[] args)
         {
+            if(!RuntimeBootstrap.Configured) {
+                try { return RuntimeBootstrap.Execute(args); }
+                catch(Exception e) {
+                    if(args.Length>1 && (args[0]=="--configuration-report" || args[0]=="--installer-state")) File.WriteAllText(args[1],e.ToString());
+                    else MessageBox.Show(e.GetBaseException().Message,"Spotify Hosts");
+                    return 1;
+                }
+            }
+            if(args.Length>1 && args[0]=="--configuration-report") {
+                RuntimeBootstrap.WriteReport(args[1]); return 0;
+            }
+            if(args.Length>1 && args[0]=="--installer-state") {
+                File.WriteAllLines(args[1],new[]{
+                    "InteractiveUser="+InstanceControl.InteractiveUser,
+                    "Running="+InstanceControl.Running
+                }); return 0;
+            }
+            if(args.Length>0 && args[0]=="--request-exit") { InstanceControl.RequestExit(); return 0; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length > 0 && args[0] == "--install") return Integration.InstallElevated(args.Length > 1 ? args[1] : "");
+            if (args.Length > 0 && args[0] == "--install-current-user") {
+                if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
+                return Integration.InstallElevated(Paths.Sid);
+            }
+            if (args.Length > 0 && args[0] == "--uninstall-current-user") {
+                if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
+                return Integration.UninstallElevated();
+            }
+            if(args.Length>0 && args[0]=="--cleanup-legacy-uninstaller") {
+                if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
+                try { InstallLayout.RemoveLegacyUninstaller(Path.GetDirectoryName(Paths.InstalledExe)); return 0; }
+                catch(Exception e) { Log.Write("Очистка прежнего каталога удаления: "+e.Message); return 1; }
+            }
             if (args.Length > 0 && args[0] == "--worker") return Integration.Worker();
             if (args.Length > 1 && args[0] == "--uninstall") {
                 if (Paths.Sid != args[1]) return 1;
@@ -68,14 +100,15 @@ namespace SpotifyHostsTray
             string suffix = Paths.Sid + (Preview ? "-preview" : "");
             instance = new Mutex(true, @"Local\SpotifyHostsTray-" + suffix, out isNew);
             ShowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SpotifyHostsTray-Show-" + suffix);
-            if (!isNew) { ShowEvent.Set(); instance.Dispose(); return 0; }
+            ExitEvent = new EventWaitHandle(false,EventResetMode.AutoReset,InstanceControl.ExitEventName+(Preview?"-preview":""));
+            if (!isNew) { ShowEvent.Set(); instance.Dispose(); ShowEvent.Dispose(); ExitEvent.Dispose(); return 0; }
             try {
                 Application.ThreadException += (s, e) => { Log.Write(e.Exception.ToString()); MessageBox.Show(e.Exception.Message, "Spotify Hosts Tray"); };
                 Application.Run(new TrayContext(args.Contains("--settings") || Preview ||
                     (!args.Contains("--background") && !Integration.Installed)));
                 return 0;
             } catch (Exception e) { Log.Write(e.ToString()); MessageBox.Show(e.Message, "Spotify Hosts Tray"); return 1; }
-            finally { instance.ReleaseMutex(); instance.Dispose(); ShowEvent.Dispose(); }
+            finally { instance.ReleaseMutex(); instance.Dispose(); ShowEvent.Dispose(); ExitEvent.Dispose(); }
         }
     }
 }

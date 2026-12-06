@@ -18,30 +18,34 @@ namespace SpotifyHostsTray
         {
             get { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
         }
-        public static bool Installed
+        static string InstallDirectory { get { return Path.GetDirectoryName(Paths.InstalledExe); } }
+        public static string InstalledWorkerPath
         {
             get {
-                if (!File.Exists(Paths.InstalledExe)) return false;
                 try {
                     dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
                     scheduler.Connect();
                     dynamic task = scheduler.GetFolder("\\").GetTask(Paths.WorkerTask);
-                    return String.Equals((string)task.Definition.Actions.Item(1).Path, Paths.InstalledExe, StringComparison.OrdinalIgnoreCase);
-                } catch { return false; }
+                    string path=(string)task.Definition.Actions.Item(1).Path;
+                    return InstallLayout.IsWorkerPath(path,InstallDirectory) && File.Exists(path)?Path.GetFullPath(path):"";
+                } catch { return ""; }
             }
         }
+        public static bool Installed { get { return InstalledWorkerPath.Length>0; } }
         public static bool Startup
         {
             get {
                 using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
                     string value = key == null ? "" : Convert.ToString(key.GetValue("SpotifyHostsTray", ""));
-                    return String.Equals(value, "\"" + Paths.InstalledExe + "\" --background", StringComparison.OrdinalIgnoreCase);
+                    return new[]{Paths.InstalledExe,Path.Combine(InstallDirectory,InstallLayout.LegacyExecutableName)}
+                        .Any(path=>String.Equals(value,"\""+path+"\" --background",StringComparison.OrdinalIgnoreCase));
                 }
             }
             set {
-                if (value && !Installed) throw new InvalidOperationException("Сначала установите фоновый помощник.");
+                string worker=InstalledWorkerPath;
+                if (value && worker.Length==0) throw new InvalidOperationException("Сначала установите фоновый помощник.");
                 using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
-                    if (value) key.SetValue("SpotifyHostsTray", "\"" + Paths.InstalledExe + "\" --background");
+                    if (value) key.SetValue("SpotifyHostsTray", "\"" + worker + "\" --background");
                     else key.DeleteValue("SpotifyHostsTray", false);
                 }
             }
@@ -60,6 +64,8 @@ namespace SpotifyHostsTray
         {
             try {
                 if (!IsAdmin || Paths.Sid != expectedSid) throw new UnauthorizedAccessException("Установка требует повышения прав текущего пользователя.");
+                bool wasInstalled=Installed;
+                bool previousStartup=Startup;
                 string folder = Path.GetDirectoryName(Paths.InstalledExe);
                 if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Каталог установки не должен быть ссылкой.");
@@ -72,15 +78,11 @@ namespace SpotifyHostsTray
                 AddAccess(acl, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl);
                 AddAccess(acl, new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute);
                 Directory.SetAccessControl(folder, acl);
-                foreach (string destination in new[] { Paths.InstalledExe, Paths.InstalledExe + ".config" })
+                foreach (string destination in InstallLayout.PayloadPaths(folder))
                     if (File.Exists(destination) && (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
                         throw new IOException("Файлы установки не должны быть ссылками.");
-                if (!String.Equals(Path.GetFullPath(Application.ExecutablePath), Paths.InstalledExe, StringComparison.OrdinalIgnoreCase))
-                    File.Copy(Application.ExecutablePath, Paths.InstalledExe, true);
-                string config = Application.ExecutablePath + ".config";
-                if (File.Exists(config) && !String.Equals(config, Paths.InstalledExe + ".config", StringComparison.OrdinalIgnoreCase))
-                    File.Copy(config, Paths.InstalledExe + ".config", true);
-                foreach (string destination in new[] { Paths.InstalledExe, Paths.InstalledExe + ".config" }) {
+                InstallLayout.CopyPayload(Application.ExecutablePath,folder);
+                foreach (string destination in InstallLayout.PayloadPaths(folder)) {
                     if (!File.Exists(destination)) continue;
                     var fileAcl = new FileSecurity(); fileAcl.SetAccessRuleProtection(true, false);
                     fileAcl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
@@ -114,8 +116,9 @@ namespace SpotifyHostsTray
                 shortcut.WorkingDirectory = folder;
                 shortcut.Description = "Настройки Spotify Hosts и управление приложением в трее";
                 shortcut.Save();
-                Startup = true;
-                Log.Write("Помощник установлен в Program Files; автозапуск включён.");
+                Startup = !wasInstalled || previousStartup;
+                InstallLayout.RemoveLegacyFiles(folder);
+                Log.Write("Помощник установлен в Program Files; настройка автозапуска сохранена.");
                 return 0;
             } catch (Exception e) { Log.Write("Установка: " + e); MessageBox.Show(e.Message, "Spotify Hosts Tray — установка"); return 1; }
         }
@@ -170,9 +173,10 @@ namespace SpotifyHostsTray
         }
         public static async Task<string> ChangeHosts(string action, string ip, string[] domains, System.Collections.Generic.Dictionary<string,string> routes = null)
         {
-            if (!Installed) throw new InvalidOperationException("Нажмите «Установить помощник» в настройках. Это один запрос прав Windows.");
+            string worker=InstalledWorkerPath;
+            if (worker.Length==0) throw new InvalidOperationException("Нажмите «Установить помощник» в настройках. Это один запрос прав Windows.");
             if (routes != null) {
-                var version = new Version(FileVersionInfo.GetVersionInfo(Paths.InstalledExe).FileVersion);
+                var version = new Version(FileVersionInfo.GetVersionInfo(worker).FileVersion);
                 if (version < new Version(1,2,0,0)) throw new InvalidOperationException("Обновите помощник: раздельные маршруты требуют версию 1.2.");
             }
             var request = new WorkerRequest { Id = Guid.NewGuid().ToString("D"), Action = action, Ip = ip, Domains = domains,

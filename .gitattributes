@@ -5,3 +5,10 @@
 *.yml text eol=lf
 *.png binary
 *.ico binary
+
+# Keep repository presentation files out of source-code archives.
+/docs export-ignore
+/.github export-ignore
+/AUTHORS.md export-ignore
+/CHANGELOG.md export-ignore
+/RELEASE_NOTES.md export-ignore

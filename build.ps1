@@ -27,23 +27,26 @@ $iconBrush.Dispose()
 $iconPen.Dispose()
 $iconDot.Dispose()
 $iconBitmap.Dispose()
-$references = @('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Runtime.Serialization.dll','/r:Microsoft.CSharp.dll')
+$references = @('/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Runtime.Serialization.dll','/r:System.Configuration.dll','/r:Microsoft.CSharp.dll')
 $sourceFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectDir 'src') -Filter '*.cs' | ForEach-Object FullName)
 $compilerArgs = @('/nologo','/target:winexe','/optimize+','/platform:anycpu','/utf8output',
-    ("/out:" + (Join-Path $releaseDir 'SpotifyHostsTray.exe')),
+    ("/out:" + (Join-Path $releaseDir 'SpotifyHosts.exe')),
     ("/win32icon:" + (Join-Path $releaseDir 'app.ico')),
     ("/win32manifest:" + (Join-Path $projectDir 'app.manifest'))) + $references + $sourceFiles
 & $compilerPath @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
-Copy-Item -LiteralPath (Join-Path $projectDir 'SpotifyHostsTray.exe.config') -Destination $releaseDir -Force
+Copy-Item -LiteralPath (Join-Path $projectDir 'SpotifyHosts.config') -Destination $releaseDir -Force
+Copy-Item -LiteralPath (Join-Path $projectDir 'LICENSE') -Destination $releaseDir -Force
 Copy-Item -LiteralPath (Join-Path $projectDir 'README.md') -Destination $releaseDir -Force
 $testArgs = @('/nologo','/target:exe','/optimize+','/utf8output',
     ("/out:" + (Join-Path $releaseDir 'CoreTests.exe'))) + $references +
     @((Join-Path $projectDir 'src\Core.cs'), (Join-Path $projectDir 'src\Catalog.cs'),
     (Join-Path $projectDir 'src\DnsSources.cs'), (Join-Path $projectDir 'src\CoverRouting.cs'),
-    (Join-Path $projectDir 'src\SourceSpec.cs'), (Join-Path $projectDir 'src\SearchRounds.cs'), (Join-Path $projectDir 'tests\CoreTests.cs'))
+    (Join-Path $projectDir 'src\SourceSpec.cs'), (Join-Path $projectDir 'src\SearchRounds.cs'),
+    (Join-Path $projectDir 'src\CheckSession.cs'), (Join-Path $projectDir 'src\CurrentRoute.cs'),
+    (Join-Path $projectDir 'src\InstallLayout.cs'), (Join-Path $projectDir 'tests\CoreTests.cs'))
 & $compilerPath @testArgs
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
 & (Join-Path $releaseDir 'CoreTests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' }
-Write-Output ('Built: ' + (Join-Path $releaseDir 'SpotifyHostsTray.exe'))
+Write-Output ('Built: ' + (Join-Path $releaseDir 'SpotifyHosts.exe'))

@@ -78,10 +78,12 @@ namespace SpotifyHostsTray
         readonly ToolStripMenuItem checkItem, cancelItem, pauseItem, disableItem, restoreItem;
         readonly System.Windows.Forms.Timer timer;
         readonly Control dispatcher = new Control();
-        CancellationTokenSource cancellation;
+        CheckSession cancellation;
         MainForm form;
         int failures;
         int iconState = -1;
+        bool exitRequested;
+        public bool CanCancel { get { return Busy && !Applying && cancellation!=null && cancellation.AcceptsProgress; } }
 
         public TrayContext(bool show)
         {
@@ -126,6 +128,8 @@ namespace SpotifyHostsTray
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowSettings(); };
             timer = new System.Windows.Forms.Timer { Interval = 1000 };
             timer.Tick += async (s, e) => {
+                if(Program.ExitEvent.WaitOne(0)) exitRequested=true;
+                if(exitRequested) { if(!Applying) Quit(); return; }
                 if (Program.ShowEvent.WaitOne(0)) ShowSettings();
                 if (!Program.Preview && Installed && !Busy && Settings.Enabled && DateTime.Now >= NextCheck) await Check(false);
             };
@@ -158,7 +162,7 @@ namespace SpotifyHostsTray
         void UpdateMenu()
         {
             checkItem.Enabled = !Busy;
-            cancelItem.Enabled = Busy && !Applying;
+            cancelItem.Enabled = CanCancel;
             pauseItem.Text = Settings.Enabled ? "Приостановить автообновление" : "Включить автообновление";
             pauseItem.Enabled = !Applying;
             disableItem.Enabled = restoreItem.Enabled = Installed && !Busy && !Program.Preview;
@@ -189,61 +193,81 @@ namespace SpotifyHostsTray
         }
         public void Cancel()
         {
-            if (cancellation != null && !Applying) { cancellation.Cancel(); Status = "Остановка проверки…"; Refresh(); }
+            if(CanCancel) cancellation.Cancel(()=>{
+                Status="Остановка проверки…"; Detail="Отменяю сетевые запросы. Текущий hosts сохраняется."; Refresh();
+            });
         }
         public async Task Check(bool manual)
         {
             if (Busy || Program.Preview) return;
             if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) {
                 Status = "Ожидание интернета";
-                Detail = "Повторю проверку через минуту. Текущие записи hosts сохранены.";
-                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(1) : DateTime.MaxValue;
+                Detail = "Повторю проверку через заданный интервал. Текущие записи hosts сохранены.";
+                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Settings.IntervalMinutes) : DateTime.MaxValue;
                 Refresh(); return;
             }
-            Busy = true; Applying = false; Results.Clear(); cancellation = new CancellationTokenSource();
-            var token = cancellation.Token;
+            Busy = true; Applying = false; Results.Clear();
+            var run = new CheckSession(); cancellation=run;
+            var token = run.Token;
             var snapshot = Settings.Copy();
             HasError = false; HasWarning=false;
             Status = "Проверяю серверы…"; Detail = "Обновляю списки адресов. Основные подключения и обложки проверяются отдельно.";
             Refresh();
             try {
-                Action<ProbeResult> progress=result=>Dispatch(()=>{
-                    Results.RemoveAll(x=>x.Ip==result.Ip); Results.Add(result);
-                    Status=result.CheckingCovers ? "CDN: "+result.CoverGood+"/"+result.CoverTotal+
-                        " · попыток "+result.CoverAttempts+"/"+result.CoverCandidates :
-                        "Проверяю API: "+result.ScanChecked+"/"+result.ScanTotal;
-                    if(result.SearchFinished) Log.Write(result.Ip+": "+result.Detail);
+                int roundNumber=0;
+                ProbeResult currentRoute=null;
+                Func<CancellationToken,Task<List<ProbeResult>>> scan=async ct=>{
+                    int round=++roundNumber;
+                    string prefix=manual?"":"Попытка "+round+"/"+(snapshot.AutoAttempts==0?"∞":snapshot.AutoAttempts.ToString())+" · ";
+                    Results.Clear(); Status=manual?"Полная ручная проверка…":prefix+"проверяю текущий маршрут";
                     Refresh();
-                });
-                Func<CancellationToken,Task<List<ProbeResult>>> scan=ct=>{
-                    Results.Clear(); Status=manual?"Полная ручная проверка…":"Автоматический поиск полного маршрута…";
-                    Refresh(); return Probe.Discover(snapshot,progress,ct,manual);
-                };
-                var results=manual ? await scan(token) :
-                    await SearchRounds.UntilComplete(scan,(round,error)=>{
-                        var partial=Probe.Best(round,snapshot.LastIp);
-                        failures++;
-                        HasWarning=true;
-                        Status="Полный маршрут пока не найден · повтор через минуту";
-                        Detail=error!=null?error.Message:partial==null?"Нет доступного API. Продолжаю поиск.":
-                            "Лучший результат: обложки "+partial.CoverGood+"/"+partial.CoverTotal+
-                            ". Источники будут обновлены; hosts не изменяется.";
-                        Log.Write(Status+". "+Detail);
-                        if(Settings.NotifyFailures && failures==3) {
-                            tray.BalloonTipTitle="Spotify Hosts";
-                            tray.BalloonTipText="Три прохода не нашли полного маршрута. Поиск продолжается; hosts сохранён.";
-                            tray.ShowBalloonTip(5000);
-                        }
+                    if(!manual) {
+                        currentRoute=await CurrentRoute.Check(snapshot,ct);
+                        if(currentRoute.Good) snapshot.LastIp=currentRoute.Ip;
+                        ct.ThrowIfCancellationRequested();
+                    }
+                    Action<ProbeResult> progress=result=>Dispatch(()=>{
+                        if(!Object.ReferenceEquals(cancellation,run) || !run.AcceptsProgress || !Busy || Applying || round!=roundNumber) return;
+                        Results.RemoveAll(x=>x.Ip==result.Ip); Results.Add(result);
+                        Status=prefix+(result.CheckingCovers ? "CDN: "+result.CoverGood+"/"+result.CoverTotal+
+                            " · адресов "+result.CoverAttempts+"/"+result.CoverCandidates :
+                            "API: "+result.ScanChecked+"/"+result.ScanTotal);
+                        if(result.SearchFinished) Log.Write(result.Ip+": "+result.Detail);
                         Refresh();
-                    },ct=>Task.Delay(60000,ct),token);
+                    });
+                    return await Probe.Discover(snapshot,progress,ct,manual);
+                };
+                SearchOutcome outcome;
+                if(manual) { outcome=new SearchOutcome { Attempts=1 }; outcome.Results.AddRange(await scan(token)); }
+                else outcome=await SearchRounds.Run(scan,(attempt,round,error)=>{
+                        var partial=Probe.Best(round,snapshot.LastIp);
+                        HasWarning=true;
+                        Status="Попытка "+attempt+" завершена · повтор через минуту";
+                        Detail=error!=null?error.Message:partial==null?"Доступный API пока не найден.":
+                            "Лучший результат: обложки "+partial.CoverGood+"/"+partial.CoverTotal+
+                            ". Продолжаю поиск в пределах заданного числа попыток.";
+                        Log.Write(Status+". "+Detail);
+                        Refresh();
+                    },ct=>Task.Delay(60000,ct),snapshot.AutoAttempts,snapshot.LastIp,token);
                 token.ThrowIfCancellationRequested();
-                var best=Probe.Best(results,snapshot.LastIp);
+                Results.Clear(); Results.AddRange(outcome.Results);
+                var best=Probe.Best(Results,snapshot.LastIp);
+                if(best==null && currentRoute!=null && currentRoute.Good) { best=currentRoute; Results.Add(currentRoute); }
                 Settings.LastCheck = DateTime.Now.ToString("dd.MM.yyyy HH:mm");
-                if (best == null) throw new IOException("Ни один сервер не прошёл проверку основных подключений Spotify. Текущий hosts сохранён.");
+                if (best == null) throw new IOException("За "+outcome.Attempts+" попыток рабочий API не найден. Текущий hosts сохранён."+
+                    (outcome.Error==null?"":" "+outcome.Error.Message));
+                if(!manual && snapshot.AutoApply && Settings.Enabled && Installed && CurrentRoute.ShouldReplace(best,currentRoute)) {
+                    Status="Перепроверяю выбранный маршрут…"; Refresh();
+                    best=await CurrentRoute.Recheck(best,snapshot,token);
+                    token.ThrowIfCancellationRequested();
+                    Results.RemoveAll(x=>x.Ip==best.Ip); Results.Add(best);
+                    if(!best.Good) throw new IOException("Выбранный маршрут не прошёл перепроверку перед применением. Hosts сохранён. "+best.Detail);
+                }
                 failures = 0;
                 bool complete=Probe.IsComplete(best);
+                bool keepCurrent=!manual && currentRoute!=null && currentRoute.Good && !CurrentRoute.ShouldReplace(best,currentRoute);
                 HasWarning=!complete;
-                if (complete && snapshot.AutoApply && Settings.Enabled && Installed) {
+                if ((manual?complete:CurrentRoute.ShouldReplace(best,currentRoute)) && snapshot.AutoApply && Settings.Enabled && Installed) {
                     Applying = true; Status = "Обновляю записи Spotify…"; Refresh();
                     Detail = await Integration.ChangeHosts("apply", best.Ip, best.WorkingDomains, best.Routes);
                     Settings.LastIp = best.Ip; Status = "Маршрут применён";
@@ -253,35 +277,46 @@ namespace SpotifyHostsTray
                         Status += " · есть пропуски";
                         Detail += " Дополнительных доменов на обычном DNS: " + best.SkippedDomains.Length + ". Подробнее — в результатах.";
                     }
+                } else if(keepCurrent) {
+                    Status="Текущий маршрут сохранён · обложки "+currentRoute.CoverGood+"/"+currentRoute.CoverTotal;
+                    Detail="Проверено попыток: "+outcome.Attempts+". Результата лучше текущего не найдено.";
+                    HasWarning=currentRoute.CoverGood<currentRoute.CoverTotal;
+                    Settings.LastIp=currentRoute.Ip;
+                    Settings.LastCoverIps=currentRoute.Routes.Where(x=>Domains.Covers.Contains(x.Key)).ToDictionary(x=>x.Key,x=>x.Value);
                 } else {
                     Status = !complete ? "Проверка завершена частично · обложки "+best.CoverGood+"/"+best.CoverTotal :
                         Installed ? "Полная проверка завершена · обложки "+best.CoverGood+"/"+best.CoverTotal : "Найден сервер · нужен помощник";
                     var missing=best.SkippedDomains.Where(x=>Domains.Covers.Contains(x)).ToArray();
-                    Detail = !complete ? "Все доступные адреса проверены. Не найден маршрут: "+String.Join(", ",missing)+
-                        ". Hosts не изменён; частичный результат можно применить вручную." :
+                    Detail = !complete ? "Проверено попыток: "+outcome.Attempts+". Не найден маршрут: "+String.Join(", ",missing)+
+                        ". Hosts сохранён; частичный результат можно применить вручную." :
                         Installed ? "Проверены адреса API и CDN. Можно применить выбранный сервер." :
                         "Для автоматической записи hosts нажмите «Установить помощник» в настройках.";
                 }
+                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Settings.IntervalMinutes) : DateTime.MaxValue;
+                if(Settings.Enabled) Detail+=" Следующая проверка: "+NextCheck.ToString("HH:mm")+".";
                 Log.Write(Status + ". " + Detail);
-                NextCheck = DateTime.Now.AddMinutes(Settings.IntervalMinutes);
                 Settings.Save();
                 Json.Write(Paths.UserFile("last-result.json"),best);
                 if (form != null) form.SelectServer(best.Ip);
             } catch (OperationCanceledException) {
                 Status = Settings.Enabled ? "Проверка остановлена" : "Автообновление на паузе";
-                Detail = "Изменения hosts не выполнялись.";
+                HasError=false; HasWarning=false;
                 NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Settings.IntervalMinutes) : DateTime.MaxValue;
+                Detail = "Текущие записи hosts сохранены."+(Settings.Enabled?" Следующая проверка: "+NextCheck.ToString("HH:mm")+".":"");
             } catch (Exception e) {
                 failures++; HasError = true; Status = "Не удалось обновить маршрут"; Detail = e.Message;
                 Settings.LastCheck = DateTime.Now.ToString("dd.MM.yyyy HH:mm"); Settings.Save();
-                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Math.Min(Settings.IntervalMinutes, failures < 3 ? 2 : 15)) : DateTime.MaxValue;
+                NextCheck = Settings.Enabled ? DateTime.Now.AddMinutes(Settings.IntervalMinutes) : DateTime.MaxValue;
+                if(Settings.Enabled) Detail+=" Следующая проверка: "+NextCheck.ToString("HH:mm")+".";
                 Log.Write(Detail);
                 if (Settings.NotifyFailures && failures == 3) {
                     tray.BalloonTipTitle = "Spotify Hosts"; tray.BalloonTipText = "Три проверки не удались. Текущие записи сохранены. Подробности — в настройках.";
                     tray.ShowBalloonTip(5000);
                 }
             } finally {
-                Busy = false; Applying = false; cancellation.Dispose(); cancellation = null; Refresh();
+                run.Dispose(); Busy = false; Applying = false;
+                if(Object.ReferenceEquals(cancellation,run)) cancellation=null;
+                Refresh();
             }
         }
         public async Task Change(string action, ProbeResult selected)
@@ -316,7 +351,7 @@ namespace SpotifyHostsTray
         {
             if (Applying) { ShowSettings(); return; }
             Exiting = true;
-            if (cancellation != null) cancellation.Cancel();
+            if (cancellation != null) cancellation.Cancel(null);
             timer.Stop(); timer.Dispose(); tray.Visible = false;
             var icon = tray.Icon; tray.Dispose(); if (icon != null) icon.Dispose();
             if (form != null) form.Close();
@@ -331,7 +366,7 @@ namespace SpotifyHostsTray
         readonly DataGridView grid, sourceGrid;
         readonly TextBox resultDetail, hostsPreview, logs, addresses;
         readonly CheckBox enabled, autoApply, notifications, startup, directCovers;
-        readonly NumericUpDown interval, timeout;
+        readonly NumericUpDown interval, timeout, attempts;
         readonly CheckedListBox domains;
         readonly Button check, cancel, apply, save, install, off, restore, uninstall;
         readonly TabControl tabs;
@@ -340,7 +375,7 @@ namespace SpotifyHostsTray
         public MainForm(TrayContext context)
         {
             app = context;
-            Text = "Spotify Hosts 1.3" + (Program.Preview ? " · предпросмотр" : "");
+            Text = "Spotify Hosts 1.4" + (Program.Preview ? " · предпросмотр" : "");
             Icon = Theme.Icon(Theme.Green);
             Size = new Size(960, 800); MinimumSize = new Size(900, 740);
             StartPosition = FormStartPosition.CenterScreen;
@@ -401,7 +436,8 @@ namespace SpotifyHostsTray
                 try {
                     await Integration.Install(); app.Installed = Integration.Installed;
                     startup.Checked = Integration.Startup; app.Status = "Помощник установлен";
-                    app.Detail = "Автозапуск включён. Проверка и обновление hosts выполняются автоматически.";
+                    app.Detail = Integration.Startup?"Автозапуск включён. Помощник готов к работе.":
+                        "Помощник готов к работе. Автозапуск остаётся выключенным.";
                     app.NextCheck = DateTime.Now.AddSeconds(2);
                 } catch (System.ComponentModel.Win32Exception ex) { app.Detail = ex.NativeErrorCode == 1223 ? "Запрос Windows отменён. Настройки системы не изменены." : ex.Message; }
                 catch (Exception ex) { app.Detail = ex.Message; }
@@ -413,12 +449,16 @@ namespace SpotifyHostsTray
             startup = CheckBox("Запускать в трее при входе в Windows"); notifications = CheckBox("Уведомить после трёх неудачных проверок подряд");
             directCovers = CheckBox("Подбирать адрес CDN отдельно для каждого домена обложек");
             settings.Controls.AddRange(new Control[] { enabled, autoApply, startup, notifications, directCovers });
-            settings.Controls.Add(Theme.Label("Источники включаются и редактируются на вкладке «Источники».\nАвтопоиск продолжается до полного результата; ручной проверяет все адреса.",9,Theme.Muted));
+            settings.Controls.Add(Theme.Label("Источники редактируются на вкладке «Источники».\nАвтопоиск ограничен числом попыток ниже; ручной проверяет все адреса.",9,Theme.Muted));
             var timing = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 15, 0, 15) };
             interval = new NumericUpDown { Minimum = 15, Maximum = 1440, Increment = 15, Width = 85, BackColor = Theme.Background, ForeColor = Theme.Text };
             timeout = new NumericUpDown { Minimum = 3, Maximum = 20, Width = 65, BackColor = Theme.Background, ForeColor = Theme.Text };
             timing.Controls.AddRange(new Control[] { Theme.Label("Проверять каждые, мин.", 10, Theme.Text), interval,
                 Theme.Label("   Тайм-аут этапа, сек.", 10, Theme.Text), timeout }); settings.Controls.Add(timing);
+            var attemptRow=new FlowLayoutPanel { AutoSize=true,Margin=new Padding(0,0,0,12) };
+            attempts=new NumericUpDown { Minimum=0,Maximum=100,Width=75,BackColor=Theme.Background,ForeColor=Theme.Text };
+            attemptRow.Controls.AddRange(new Control[] { Theme.Label("Попыток за цикл (0 — без ограничения)",10,Theme.Text),attempts });
+            settings.Controls.Add(attemptRow);
             save = Theme.Button("Сохранить настройки", true); save.Click += (s, e) => Save();
             settings.Controls.Add(save);
             settings.Controls.Add(Theme.Label("Пауза сохраняет текущий hosts. Отключение убирает перенаправления Spotify.", 9, Theme.Muted));
@@ -521,7 +561,7 @@ namespace SpotifyHostsTray
             enabled.Checked = app.Settings.Enabled; autoApply.Checked = app.Settings.AutoApply; notifications.Checked = app.Settings.NotifyFailures;
             directCovers.Checked = app.Settings.DirectCovers;
             startup.Checked = !Program.Preview && Integration.Startup;
-            interval.Value = app.Settings.IntervalMinutes; timeout.Value = app.Settings.TimeoutSeconds;
+            interval.Value = app.Settings.IntervalMinutes; timeout.Value = app.Settings.TimeoutSeconds; attempts.Value=app.Settings.AutoAttempts;
             LoadSources(app.Settings.SourceEntries);
             addresses.Text = String.Join(Environment.NewLine, app.Settings.ExtraIps);
             for (int i = 0; i < domains.Items.Count; i++) domains.SetItemChecked(i, app.Settings.SelectedDomains.Contains(domains.Items[i].ToString()));
@@ -558,7 +598,7 @@ namespace SpotifyHostsTray
                 var value = app.Settings.Copy();
                 value.Enabled = enabled.Checked; value.AutoApply = autoApply.Checked; value.NotifyFailures = notifications.Checked;
                 value.DirectCovers = directCovers.Checked;
-                value.IntervalMinutes = (int)interval.Value; value.TimeoutSeconds = (int)timeout.Value;
+                value.IntervalMinutes = (int)interval.Value; value.TimeoutSeconds = (int)timeout.Value; value.AutoAttempts=(int)attempts.Value;
                 value.SelectedDomains = domains.CheckedItems.Cast<string>().ToArray();
                 sourceGrid.EndEdit();
                 value.SourceEntries=sourceGrid.Rows.Cast<DataGridViewRow>().Select(row=>new SourceSpec {
@@ -590,7 +630,7 @@ namespace SpotifyHostsTray
             install.Enabled = !app.Busy && !Program.Preview; save.Enabled = !app.Busy;
             off.Enabled = restore.Enabled = uninstall.Enabled = app.Installed && !app.Busy && !Program.Preview;
             startup.Enabled = app.Installed && !app.Busy;
-            check.Enabled = !app.Busy && !Program.Preview; cancel.Enabled = app.Busy && !app.Applying;
+            check.Enabled = !app.Busy && !Program.Preview; cancel.Enabled = app.CanCancel;
             var selected = Selected();
             apply.Enabled = !app.Busy && app.Installed && selected != null && selected.Good && !Program.Preview;
             apply.Text=selected!=null && !Probe.IsComplete(selected)?"Применить частично":"Применить выбранный";
