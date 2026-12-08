@@ -85,6 +85,14 @@ namespace SpotifyHostsTray
         bool exitRequested;
         public bool CanCancel { get { return Busy && !Applying && cancellation!=null && cancellation.AcceptsProgress; } }
 
+        // A view-only context for off-screen layout verification: no tray, timers,
+        // installed helper, saved settings or network activity.
+        internal TrayContext(Settings previewSettings)
+        {
+            if (!Program.Preview) throw new InvalidOperationException("Требуется режим предпросмотра.");
+            Settings = previewSettings; NextCheck = DateTime.MaxValue;
+        }
+
         public TrayContext(bool show)
         {
             dispatcher.CreateControl();
@@ -374,21 +382,29 @@ namespace SpotifyHostsTray
         string displayedResults = "";
         public MainForm(TrayContext context)
         {
+            // All layout constants below are logical pixels at 100% (96 DPI).
+            // Defer the first scaling pass until the entire control tree exists.
+            SuspendLayout();
             app = context;
-            Text = "Spotify Hosts 1.4" + (Program.Preview ? " · предпросмотр" : "");
+            Text = "Spotify Hosts 1.4.1" + (Program.Preview ? " · предпросмотр" : "");
             Icon = Theme.Icon(Theme.Green);
             Size = new Size(960, 800); MinimumSize = new Size(900, 740);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Background; ForeColor = Theme.Text; Font = new Font("Segoe UI", 10);
+            AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            var header = new Panel { Dock = DockStyle.Top, Height = 110, Padding = new Padding(26, 18, 26, 12) };
+            var header = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2, RowCount = 2, Padding = new Padding(26, 18, 26, 12) };
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            header.RowStyles.Add(new RowStyle(SizeType.AutoSize)); header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             var title = Theme.Label("Spotify Hosts", 24, Theme.Text); title.Font = new Font("Segoe UI Semibold", 24);
-            title.Location = new Point(26, 15); header.Controls.Add(title);
+            title.Dock = DockStyle.Fill; header.Controls.Add(title, 0, 0);
             var subtitle = Theme.Label("Подключение Spotify · управление из системного трея", 10, Theme.Muted);
-            subtitle.Location = new Point(28, 68); header.Controls.Add(subtitle);
+            subtitle.Dock = DockStyle.Fill; header.Controls.Add(subtitle, 0, 1); header.SetColumnSpan(subtitle, 2);
             var badge = Theme.Label("●  В СИСТЕМНОМ ТРЕЕ", 9, Theme.Green);
-            header.Controls.Add(badge);
-            header.Resize += (s, e) => badge.Location = new Point(header.ClientSize.Width - badge.Width - 26, 34);
+            badge.Anchor = AnchorStyles.Top | AnchorStyles.Right; badge.Margin = new Padding(12, 12, 0, 0);
+            header.Controls.Add(badge, 1, 0);
             tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(20, 9) };
             var overview = Page("Обзор"); var options = Page("Настройки"); var routing = Page("Домены и IP");
             var sourcePage=Page("Источники"); var history = Page("Журнал");
@@ -396,15 +412,15 @@ namespace SpotifyHostsTray
             var content = new Panel { Dock = DockStyle.Fill, Padding = new Padding(22, 0, 22, 18) };
             content.Controls.Add(tabs); Controls.Add(content); Controls.Add(header);
 
-            var home = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(16) };
-            home.RowStyles.Add(new RowStyle(SizeType.Absolute, 37)); home.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
-            home.RowStyles.Add(new RowStyle(SizeType.Absolute, 37)); home.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            var home = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(16), MinimumSize = new Size(0, 480) };
+            home.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int row = 0; row < 4; row++) home.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             home.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); home.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
             home.RowStyles.Add(new RowStyle(SizeType.Absolute, 85));
             status = Theme.Label("", 16, Theme.Green); status.Dock = DockStyle.Fill;
-            detail = Theme.Label("", 10, Theme.Muted); detail.AutoSize = false; detail.Dock = DockStyle.Fill;
+            detail = Theme.Label("", 10, Theme.Muted); detail.Dock = DockStyle.Fill;
             schedule = Theme.Label("", 9, Theme.Muted); schedule.Dock = DockStyle.Fill;
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            var actions = ActionBar();
             check = Theme.Button("Проверить сейчас", true); check.Click += async (s, e) => await app.Check(true);
             cancel = Theme.Button("Остановить", false); cancel.Click += (s, e) => app.Cancel();
             apply = Theme.Button("Применить выбранный", false); apply.Click += async (s, e) => await app.Change("apply", Selected());
@@ -414,10 +430,10 @@ namespace SpotifyHostsTray
                 MultiSelect = false, BackgroundColor = Theme.Background, BorderStyle = BorderStyle.None, EnableHeadersVisualStyles = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, GridColor = Theme.Border };
             grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.Panel; grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
-            grid.ColumnHeadersHeight = 34;
+            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             grid.DefaultCellStyle.BackColor = Theme.Background; grid.DefaultCellStyle.ForeColor = Theme.Text;
             grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(40, 64, 55); grid.DefaultCellStyle.SelectionForeColor = Theme.Text;
-            grid.RowTemplate.Height = 31;
             grid.Columns.Add("ip", "Сервер"); grid.Columns.Add("source", "Источник"); grid.Columns.Add("state", "Результат"); grid.Columns.Add("time", "Время");
             grid.Columns[2].FillWeight = 150; grid.Columns[3].FillWeight = 55;
             grid.SelectionChanged += (s, e) => { var row = Selected(); if (resultDetail != null) resultDetail.Text = row == null ? "" : row.Detail; if (apply != null) apply.Enabled = !app.Busy && row != null && row.Good && app.Installed; };
@@ -425,7 +441,7 @@ namespace SpotifyHostsTray
             hostsPreview = Theme.TextBox(true); hostsPreview.ReadOnly = true;
             home.Controls.Add(status, 0, 0); home.Controls.Add(detail, 0, 1); home.Controls.Add(schedule, 0, 2);
             home.Controls.Add(actions, 0, 3); home.Controls.Add(grid, 0, 4); home.Controls.Add(resultDetail, 0, 5); home.Controls.Add(hostsPreview, 0, 6);
-            overview.Controls.Add(home);
+            AddScrollableContent(overview, home);
 
             var settings = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
                 AutoScroll = true, Padding = new Padding(20) };
@@ -450,12 +466,12 @@ namespace SpotifyHostsTray
             directCovers = CheckBox("Подбирать адрес CDN отдельно для каждого домена обложек");
             settings.Controls.AddRange(new Control[] { enabled, autoApply, startup, notifications, directCovers });
             settings.Controls.Add(Theme.Label("Источники редактируются на вкладке «Источники».\nАвтопоиск ограничен числом попыток ниже; ручной проверяет все адреса.",9,Theme.Muted));
-            var timing = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 15, 0, 15) };
+            var timing = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 15, 0, 15) };
             interval = new NumericUpDown { Minimum = 15, Maximum = 1440, Increment = 15, Width = 85, BackColor = Theme.Background, ForeColor = Theme.Text };
             timeout = new NumericUpDown { Minimum = 3, Maximum = 20, Width = 65, BackColor = Theme.Background, ForeColor = Theme.Text };
             timing.Controls.AddRange(new Control[] { Theme.Label("Проверять каждые, мин.", 10, Theme.Text), interval,
                 Theme.Label("   Тайм-аут этапа, сек.", 10, Theme.Text), timeout }); settings.Controls.Add(timing);
-            var attemptRow=new FlowLayoutPanel { AutoSize=true,Margin=new Padding(0,0,0,12) };
+            var attemptRow=new FlowLayoutPanel { AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=new Padding(0,0,0,12) };
             attempts=new NumericUpDown { Minimum=0,Maximum=100,Width=75,BackColor=Theme.Background,ForeColor=Theme.Text };
             attemptRow.Controls.AddRange(new Control[] { Theme.Label("Попыток за цикл (0 — без ограничения)",10,Theme.Text),attempts });
             settings.Controls.Add(attemptRow);
@@ -480,14 +496,15 @@ namespace SpotifyHostsTray
             };
             settings.Controls.Add(uninstall);
             settings.Controls.Add(Theme.Label("Закрытие окна сворачивает в трей. «Выход» завершает приложение, сохраняя hosts.", 9, Theme.Muted));
+            settings.SizeChanged += (s, e) => FitSettingsWidth(settings);
             options.Controls.Add(settings);
 
-            var routes = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2, RowCount = 5 };
+            var routes = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2, RowCount = 5, MinimumSize = new Size(0, 400) };
             routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            routes.RowStyles.Add(new RowStyle(SizeType.Absolute, 44)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
-            routes.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
-            routes.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
-            var presets = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+            routes.RowStyles.Add(new RowStyle(SizeType.AutoSize)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
+            routes.RowStyles.Add(new RowStyle(SizeType.AutoSize)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 40));
+            routes.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var presets = ActionBar();
             var recommended = Theme.Button("Основные + обложки", true);
             var coreOnly = Theme.Button("Только основные", false);
             recommended.Click += (s, e) => SelectDomains(Domains.Recommended);
@@ -504,12 +521,13 @@ namespace SpotifyHostsTray
             routes.Controls.Add(addresses,0,3); routes.SetColumnSpan(addresses,2);
             var routeHint = Theme.Label("API и каждый CDN могут использовать разные IP. DNS Windows не изменяется.\nДля каждого CDN проверяются две обложки. Прокси применяется только после проверки.\nПосле выбора профиля нажмите «Сохранить настройки» на вкладке «Настройки».", 9, Theme.Muted);
             routes.Controls.Add(routeHint, 0, 4); routes.SetColumnSpan(routeHint, 2);
-            routing.Controls.Add(routes);
-            var sourceLayout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=3 };
-            sourceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
+            AddScrollableContent(routing, routes);
+            var sourceLayout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=3,MinimumSize=new Size(0,320) };
+            sourceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            sourceLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             sourceLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            sourceLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,56));
-            var sourceActions=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=false };
+            sourceLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var sourceActions=ActionBar();
             var sourceAdd=Theme.Button("Добавить",false); var sourceRemove=Theme.Button("Удалить",false);
             var sourceDefaults=Theme.Button("Стандартные",false); var sourceSave=Theme.Button("Сохранить источники",true);
             sourceActions.Controls.AddRange(new Control[]{sourceAdd,sourceRemove,sourceDefaults,sourceSave});
@@ -521,7 +539,8 @@ namespace SpotifyHostsTray
             sourceGrid.DefaultCellStyle.SelectionBackColor=Color.FromArgb(40,64,55);
             sourceGrid.DefaultCellStyle.SelectionForeColor=Theme.Text;
             sourceGrid.ColumnHeadersDefaultCellStyle.BackColor=Theme.Panel; sourceGrid.ColumnHeadersDefaultCellStyle.ForeColor=Theme.Text;
-            sourceGrid.RowTemplate.Height=32;
+            sourceGrid.ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.AutoSize;
+            sourceGrid.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.AllCells;
             sourceGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name="on",HeaderText="Вкл.",FillWeight=30 });
             sourceGrid.Columns.Add(new DataGridViewTextBoxColumn { Name="name",HeaderText="Название",FillWeight=75 });
             var kindColumn=new DataGridViewComboBoxColumn { Name="kind",HeaderText="Тип",FillWeight=95,FlatStyle=FlatStyle.Flat };
@@ -535,7 +554,7 @@ namespace SpotifyHostsTray
             sourceSave.Click+=(s,e)=>Save();
             sourceLayout.Controls.Add(sourceActions,0,0); sourceLayout.Controls.Add(sourceGrid,0,1);
             sourceLayout.Controls.Add(Theme.Label("Здесь показаны все источники: списки hosts, Smart DNS, DNS-пулы и обычные DNS для CDN.\nУ каждого источника свой переключатель. Изменения вступают в силу после сохранения.",9,Theme.Muted),0,2);
-            sourcePage.Controls.Add(sourceLayout);
+            AddScrollableContent(sourcePage, sourceLayout);
             logs = Theme.TextBox(true); logs.ReadOnly = true; history.Padding = new Padding(16); history.Controls.Add(logs);
             tabs.SelectedIndexChanged += (s, e) => {
                 if (tabs.SelectedIndex == 4) {
@@ -548,8 +567,45 @@ namespace SpotifyHostsTray
             LoadSettings();
             if (!Program.Preview && !app.Installed) tabs.SelectedIndex = 1;
             RefreshStatus();
+            ResumeLayout(true);
+            DpiChanged += (s, e) => BeginInvoke((Action)FitWorkingArea);
         }
-        static TabPage Page(string name) { return new TabPage(name) { BackColor = Theme.Panel, ForeColor = Theme.Text }; }
+        static TabPage Page(string name) { return new TabPage(name) { BackColor = Theme.Panel, ForeColor = Theme.Text, AutoScroll = true }; }
+        static void AddScrollableContent(TabPage page, Control content)
+        {
+            page.Controls.Add(content);
+            // AutoScrollMinSize is not DPI-scaled by WinForms, unlike MinimumSize.
+            // Keep it in sync after every layout, including monitor changes.
+            page.Layout += (s, e) => {
+                if (page.AutoScrollMinSize != content.MinimumSize) page.AutoScrollMinSize = content.MinimumSize;
+            };
+            page.AutoScrollMinSize = content.MinimumSize;
+        }
+        static FlowLayoutPanel ActionBar()
+        {
+            return new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true, Margin = Padding.Empty };
+        }
+        static void FitSettingsWidth(FlowLayoutPanel panel)
+        {
+            int width = Math.Max(1, panel.ClientSize.Width - panel.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
+            foreach (Control control in panel.Controls) {
+                var limit = new Size(Math.Max(1, width - control.Margin.Horizontal), 0);
+                if (control.MaximumSize != limit) control.MaximumSize = limit;
+            }
+        }
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e); FitWorkingArea();
+        }
+        void FitWorkingArea()
+        {
+            if (IsDisposed || WindowState != FormWindowState.Normal) return;
+            var area = Screen.FromControl(this).WorkingArea;
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+            Location = new Point(Math.Max(area.Left, Math.Min(Left, area.Right - Width)), Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
+        }
         static CheckBox CheckBox(string text)
         {
             return new CheckBox { Text = text, AutoSize = true, ForeColor = Theme.Text, Margin = new Padding(0, 7, 0, 7) };

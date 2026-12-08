@@ -49,4 +49,12 @@ $testArgs = @('/nologo','/target:exe','/optimize+','/utf8output',
 if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed.' }
 & (Join-Path $releaseDir 'CoreTests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' }
+$layoutArgs = @('/nologo','/target:exe','/optimize+','/platform:anycpu','/utf8output','/main:LayoutTests',
+    ("/out:" + (Join-Path $releaseDir 'LayoutTests.exe')),
+    ("/win32manifest:" + (Join-Path $projectDir 'app.manifest'))) + $references + $sourceFiles +
+    @((Join-Path $projectDir 'tests\LayoutTests.cs'))
+& $compilerPath @layoutArgs
+if ($LASTEXITCODE -ne 0) { throw 'Layout test compilation failed.' }
+& (Join-Path $releaseDir 'LayoutTests.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Layout tests failed.' }
 Write-Output ('Built: ' + (Join-Path $releaseDir 'SpotifyHosts.exe'))

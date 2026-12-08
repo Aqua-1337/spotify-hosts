@@ -5,7 +5,7 @@
   #error OutputDir must point to the output directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
 #endif
 
 [Setup]
