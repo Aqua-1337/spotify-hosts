@@ -559,7 +559,7 @@ namespace SpotifyHostsTray
             settings.SizeChanged += (s, e) => FitSettingsWidth(settings);
             options.Controls.Add(settings);
 
-            var routes = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2, RowCount = 7, MinimumSize = new Size(0, 395) };
+            var routes = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2, RowCount = 7 };
             routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); routes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             routes.RowStyles.Add(new RowStyle(SizeType.AutoSize)); routes.RowStyles.Add(new RowStyle(SizeType.Percent, 60));
             routes.RowStyles.Add(new RowStyle(SizeType.AutoSize)); routes.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -575,11 +575,9 @@ namespace SpotifyHostsTray
             domains = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, BackColor = Theme.Background, ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 10), IntegralHeight = false, HorizontalScrollbar = true };
             routes.Controls.Add(domains, 0, 1); routes.SetColumnSpan(domains, 2);
-            var editor = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
-            editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            editor.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); editor.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var editor = ActionBar();
             domainInput = Theme.TextBox(false); domainInput.Dock = DockStyle.None;
-            domainInput.Anchor = AnchorStyles.Left | AnchorStyles.Right; domainInput.AccessibleName = "Свой домен Spotify";
+            domainInput.Anchor = AnchorStyles.Left; domainInput.AccessibleName = "Свой домен Spotify";
             var addDomain = Theme.Button("Добавить домен", false);
             var removeDomain = Theme.Button("Удалить домен", false);
             removeDomain.Enabled = false;
@@ -589,7 +587,17 @@ namespace SpotifyHostsTray
             domainInput.KeyDown += (s, e) => {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AddDomain(); }
             };
-            editor.Controls.Add(domainInput, 0, 0); editor.Controls.Add(addDomain, 1, 0); editor.Controls.Add(removeDomain, 2, 0);
+            editor.Controls.AddRange(new Control[] { domainInput, addDomain, removeDomain });
+            // On narrow screens give the input a full line and wrap the buttons below it.
+            editor.Layout += (s, e) => {
+                int available = editor.ClientSize.Width - domainInput.Margin.Horizontal;
+                if (available < 1) return;
+                int besideButtons = available - addDomain.PreferredSize.Width - addDomain.Margin.Horizontal
+                    - removeDomain.PreferredSize.Width - removeDomain.Margin.Horizontal;
+                int minimum = TextRenderer.MeasureText("example.spotify.com", domainInput.Font).Width + domainInput.Font.Height;
+                int width = besideButtons >= minimum ? besideButtons : available;
+                if (domainInput.Width != width) domainInput.Width = width;
+            };
             routes.Controls.Add(editor, 0, 2); routes.SetColumnSpan(editor, 2);
             var example = Theme.Label("Подойдут поддомены spotify.com, spotifycdn.com и scdn.co. Например, example.spotify.com.", 9, Theme.Muted);
             routes.Controls.Add(example, 0, 3); routes.SetColumnSpan(example, 2);
@@ -600,6 +608,16 @@ namespace SpotifyHostsTray
             routes.Controls.Add(addresses,0,5); routes.SetColumnSpan(addresses,2);
             var routeHint = Theme.Label("У Spotify и серверов обложек могут быть разные IP. Настройки DNS в Windows останутся прежними.\nПосле изменений откройте вкладку «Настройки» и нажмите «Сохранить настройки».", 9, Theme.Muted);
             routes.Controls.Add(routeHint, 0, 6); routes.SetColumnSpan(routeHint, 2);
+            routes.Layout += (s, e) => {
+                var heights = routes.GetRowHeights();
+                if (heights.Length != 7) return;
+                // Reserve usable rows for both lists after the buttons and hints wrap.
+                int fixedHeight = routes.Padding.Vertical + heights[0] + heights[2] + heights[3] + heights[4] + heights[6];
+                int listHeight = 3 * domains.ItemHeight + domains.Margin.Vertical + SystemInformation.HorizontalScrollBarHeight + 2;
+                int ipHeight = 2 * addresses.Font.Height + addresses.Margin.Vertical + 6;
+                int minimum = fixedHeight + Math.Max((5 * listHeight + 2) / 3, (5 * ipHeight + 1) / 2);
+                if (routes.MinimumSize.Height != minimum) routes.MinimumSize = new Size(0, minimum);
+            };
             AddScrollableContent(routing, routes);
             var sourceLayout=new TableLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=3,MinimumSize=new Size(0,320) };
             sourceLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));

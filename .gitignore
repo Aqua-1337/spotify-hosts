@@ -1,6 +1,9 @@
 release/
 dist/
 test-output/
+tests/
+TestResults/
+*Tests.cs
 .tools/
 graphify-out/
 .graphify*

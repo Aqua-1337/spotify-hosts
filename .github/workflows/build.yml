@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Сборка приложения и запуск тестов
+      - name: Сборка приложения
         shell: powershell
         run: .\build.ps1 -OutputDirectory 'release\package-build'
       - name: Сборка установщика

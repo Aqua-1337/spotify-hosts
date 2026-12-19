@@ -132,8 +132,8 @@ Spotify Hosts обращается к `api.spotify.com` без входа в в�
 .\build.ps1
 ~~~
 
-Скрипт соберёт приложение и запустит тесты. В папке `release` появится
-`SpotifyHosts.exe`. При переносе оставьте рядом `SpotifyHosts.config` и `LICENSE`.
+Скрипт соберёт приложение в папке `release`. Если переносите `SpotifyHosts.exe`
+в другую папку, возьмите с ним `SpotifyHosts.config` и `LICENSE`.
 
 Для сборки установщика понадобится Inno Setup. Если скрипт не найдёт компилятор,
 с параметром `-DownloadCompiler` он скачает его в папку проекта.
