@@ -1,4 +1,4 @@
-# Spotify Hosts
+# Spotify Hosts 
 
 Spotify Hosts ищет серверы Spotify, которые отвечают из вашей сети, и записывает
 их IP в `hosts`. Это может помочь, если пропали обложки или Discord перестал
