@@ -5,7 +5,7 @@
   #error OutputDir must point to the output directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.4.1"
+  #define AppVersion "1.5.0"
 #endif
 
 [Setup]
@@ -59,7 +59,7 @@ var Release: Cardinal;
 begin
   Result := RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full', 'Release', Release) and (Release >= 528040);
   if not Result then
-    MsgBox('Для запуска нужен .NET Framework 4.8 или новее. Установите его и повторите запуск установщика.', mbError, MB_OK);
+    MsgBox('Установите .NET Framework 4.8 или новее, затем снова запустите установщик Spotify Hosts.', mbError, MB_OK);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -77,12 +77,12 @@ begin
   StateFile := ExpandConstant('{tmp}\installer-state.txt');
   if not Exec(Probe, '--installer-state "' + StateFile + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
   begin
-    Result := 'Не удалось проверить состояние Spotify Hosts.';
+    Result := 'Не удалось проверить, запущен ли Spotify Hosts. Закройте программу и повторите установку.';
     Exit;
   end;
   if not LoadStringFromFile(StateFile, StateText) or (Pos('InteractiveUser=True', String(StateText)) = 0) then
   begin
-    Result := 'Для установки войдите в Windows под учётной записью администратора и запустите установщик из неё.';
+    Result := 'Войдите в Windows под учётной записью администратора и снова запустите установщик.';
     Exit;
   end;
   if Pos('Running=True', String(StateText)) <> 0 then
@@ -95,7 +95,7 @@ begin
         if LoadStringFromFile(StateFile, StateText) and (Pos('Running=False', String(StateText)) <> 0) then
           Exit;
     end;
-    Result := 'Закройте старую версию Spotify Hosts через значок в трее → Выход и повторите установку.';
+    Result := 'Щёлкните правой кнопкой по значку Spotify Hosts рядом с часами, выберите «Выход» и повторите установку.';
   end;
 end;
 
@@ -104,8 +104,8 @@ var ExitCode: Integer;
 begin
   if CurStep = ssPostInstall then
     if not Exec(ExpandConstant('{app}\SpotifyHosts.exe'), '--install-current-user', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-      RaiseException('Не удалось настроить помощник. Запустите установку под текущей учётной записью администратора.');
+      RaiseException('Не удалось настроить помощника. Войдите в Windows под учётной записью администратора и повторите установку.');
   if CurStep = ssDone then
     if not Exec(ExpandConstant('{app}\SpotifyHosts.exe'), '--cleanup-legacy-uninstaller', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-      MsgBox('Программа установлена. Не удалось удалить прежние файлы удаления; подробности доступны в журнале программы.', mbInformation, MB_OK);
+      MsgBox('Spotify Hosts установлен. Часть файлов старой версии осталась в папке uninstall. Подробности есть на вкладке «Журнал».', mbInformation, MB_OK);
 end;

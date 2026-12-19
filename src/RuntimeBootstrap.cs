@@ -14,7 +14,7 @@ namespace SpotifyHostsTray
         {
             string executable=Assembly.GetExecutingAssembly().Location;
             string config=InstallLayout.ConfigurationFor(executable);
-            if(!File.Exists(config)) throw new FileNotFoundException("Рядом с SpotifyHosts.exe должен лежать SpotifyHosts.config.",config);
+            if(!File.Exists(config)) throw new FileNotFoundException("В папке со SpotifyHosts.exe нет файла SpotifyHosts.config. Верните его в эту папку или переустановите программу.",config);
             var setup=new AppDomainSetup {
                 ApplicationBase=Path.GetDirectoryName(executable),
                 ConfigurationFile=config,

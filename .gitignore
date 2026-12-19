@@ -2,6 +2,9 @@ release/
 dist/
 test-output/
 .tools/
+graphify-out/
+.graphify*
+graphify-cache/
 .gh/
 .env
 .env.*

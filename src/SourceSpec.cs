@@ -19,24 +19,24 @@ namespace SpotifyHostsTray
         {
             Name=(Name??"").Trim(); Address=(Address??"").Trim();
             if (String.IsNullOrEmpty(Id)) Id=Guid.NewGuid().ToString("N");
-            if (Id.Length>64 || Id.Any(x=>!Char.IsLetterOrDigit(x) && x!='-')) throw new InvalidDataException("Неверный ID источника.");
-            if (Name.Length==0 || Name.Length>80) throw new InvalidDataException("Укажите название источника (до 80 символов).");
+            if (Id.Length>64 || Id.Any(x=>!Char.IsLetterOrDigit(x) && x!='-')) throw new InvalidDataException("Проверьте идентификатор источника. Допустимы буквы, цифры, дефис и знак подчёркивания.");
+            if (Name.Length==0 || Name.Length>80) throw new InvalidDataException("Введите название источника длиной от 1 до 80 символов.");
             if (!SourceCatalog.Kinds.Contains(Kind)) throw new InvalidDataException("Выберите тип источника.");
             if (Kind=="dns") {
                 if (Uri.CheckHostName(Address)!=UriHostNameType.Dns || !Address.Contains("."))
-                    throw new InvalidDataException(Name+": требуется DNS-имя, без https://.");
+                    throw new InvalidDataException("Для источника «" + Name + "» введите DNS-имя без https:// и пути, например eu.geohide.ru.");
             } else {
                 Uri uri;
                 if (!Uri.TryCreate(Address,UriKind.Absolute,out uri) || uri.Scheme!="https" ||
                     String.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length>0 || uri.Fragment.Length>0)
-                    throw new InvalidDataException(Name+": требуется адрес HTTPS без логина, пароля и фрагмента.");
+                    throw new InvalidDataException("Для источника «" + Name + "» укажите HTTPS-ссылку без логина, пароля и части после знака #.");
             }
         }
     }
     static class SourceCatalog
     {
         public static readonly string[] Kinds = { "hosts","smart","dns","cdn" };
-        public static readonly string[] Labels = { "Список hosts (HTTPS)","Smart DNS (DoH)","DNS-имя пула","Обычный DNS для CDN" };
+        public static readonly string[] Labels = { "Список hosts (HTTPS)","Smart DNS (DoH)","DNS-имя пула","DNS для обложек" };
         public static readonly ConcurrentDictionary<string,string> Status = new ConcurrentDictionary<string,string>();
         static SourceSpec Make(string id,string name,string kind,string address)
         {

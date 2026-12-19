@@ -12,3 +12,6 @@
 /AUTHORS.md export-ignore
 /CHANGELOG.md export-ignore
 /RELEASE_NOTES.md export-ignore
+graphify-out export-ignore
+.graphify* export-ignore
+graphify-cache export-ignore

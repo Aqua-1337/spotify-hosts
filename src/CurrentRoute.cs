@@ -25,7 +25,7 @@ namespace SpotifyHostsTray
             },endpoint).ConfigureAwait(false);
             verified.Ip=candidate.Ip;
             verified.Source=candidate.Source;
-            verified.Detail="Перепроверка перед применением: "+verified.Detail;
+            verified.Detail="Повторная проверка перед записью в hosts\r\n"+verified.Detail;
             return verified;
         }
         // System DNS includes the current hosts file. No candidate routes are installed here.
@@ -61,7 +61,7 @@ namespace SpotifyHostsTray
                     } catch(OperationCanceledException) { throw; }
                     catch(Exception e) { ct.ThrowIfCancellationRequested(); failure=e; }
                 }
-                throw new IOException(failure==null?"Нет доступных адресов":failure.GetBaseException().Message);
+                throw new IOException(failure==null?"Нет доступных IP-адресов":failure.GetBaseException().Message);
             },token).ConfigureAwait(false);
             result.Ip=apiIp;
             if(!result.Good) return result;
@@ -70,7 +70,7 @@ namespace SpotifyHostsTray
                 string chosen=null;
                 try {
                     var ips=(await addresses(domain).ConfigureAwait(false)).Where(Probe.IsPublicV4).Distinct()
-                        .ToDictionary(x=>x,x=>"Текущий DNS/hosts");
+                        .ToDictionary(x=>x,x=>"Текущий адрес из DNS или hosts");
                     chosen=await CoverRouting.Find(domain,ips,settings,endpoint,token).ConfigureAwait(false);
                 } catch(OperationCanceledException) { throw; }
                 catch(Exception) { token.ThrowIfCancellationRequested(); }
@@ -84,7 +84,7 @@ namespace SpotifyHostsTray
             result.WorkingDomains=result.Routes.Keys.ToArray();
             result.SkippedDomains=missing.ToArray();
             result.CoverCheckComplete=true;
-            result.Detail+="; текущие обложки "+result.CoverGood+"/"+result.CoverTotal;
+            if (result.CoverTotal > 0) result.Detail += "\r\nОбложки " + result.CoverGood + "/" + result.CoverTotal;
             return result;
         }
     }

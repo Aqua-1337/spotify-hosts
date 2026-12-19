@@ -28,7 +28,7 @@ namespace SpotifyHostsTray
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.AllowAutoRedirect = false;
             request.Proxy = null;
-            request.UserAgent = "SpotifyHostsTray/1.3";
+            request.UserAgent = Paths.UserAgent;
             request.Timeout = timeout * 1000;
             request.ReadWriteTimeout = timeout * 1000;
             using (token.Register(() => request.Abort())) {
@@ -46,7 +46,7 @@ namespace SpotifyHostsTray
                             if (read.Result == 0) return Encoding.UTF8.GetString(memory.ToArray());
                             memory.Write(buffer, 0, read.Result);
                         }
-                        throw new IOException("Список больше 1 МБ.");
+                        throw new IOException("Размер списка превышает 1 МБ.");
                     }
                 } catch { request.Abort(); throw; }
             }
@@ -58,16 +58,19 @@ namespace SpotifyHostsTray
                 string text = null, cache = Paths.UserFile("catalog-" + source.Id + ".txt");
                 try {
                     text = await Download(source.Address, timeout, token).ConfigureAwait(false);
-                    if (Parse(text).Length == 0) throw new IOException("Нет подходящих адресов Spotify.");
+                    if (Parse(text).Length == 0) throw new IOException("В списке нет публичных IPv4 для основных доменов Spotify.");
                     File.WriteAllText(cache, text, Encoding.UTF8);
-                    SourceCatalog.Status[source.Id]=Parse(text).Length+" адресов";
-                    Log.Write("Обновлён список: " + source.Name);
+                    SourceCatalog.Status[source.Id]=UiText.Addresses(Parse(text).Length);
+                    Log.Write("Список «" + source.Name + "» обновлён.");
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception e) {
                     token.ThrowIfCancellationRequested();
-                    SourceCatalog.Status[source.Id]="Недоступен / кеш";
-                    Log.Write(source.Name + ": " + e.Message + ". Проверяю кеш и другие источники.");
-                    if (File.Exists(cache) && new FileInfo(cache).Length <= 1024 * 1024) text = File.ReadAllText(cache);
+                    SourceCatalog.Status[source.Id]="Недоступен";
+                    Log.Write("Не удалось обновить список «" + source.Name + "». " + e.Message);
+                    if (File.Exists(cache) && new FileInfo(cache).Length <= 1024 * 1024) {
+                        text = File.ReadAllText(cache);
+                        SourceCatalog.Status[source.Id] = "Из кеша";
+                    }
                 }
                 if (text != null) lock (output) foreach (string ip in Parse(text)) output[ip] = source.Name+" · список";
             }).ToArray();

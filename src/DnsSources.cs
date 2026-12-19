@@ -29,7 +29,7 @@ namespace SpotifyHostsTray
         {
             var request = (HttpWebRequest)WebRequest.Create(uri);
             request.AllowAutoRedirect = false; request.Proxy = null; request.Accept = accept;
-            request.UserAgent = "SpotifyHostsTray/1.3"; request.Timeout = request.ReadWriteTimeout = timeout * 1000;
+            request.UserAgent = Paths.UserAgent; request.Timeout = request.ReadWriteTimeout = timeout * 1000;
             using (token.Register(() => request.Abort())) {
                 try {
                     var task = request.GetResponseAsync();
@@ -45,7 +45,7 @@ namespace SpotifyHostsTray
                             if (read.Result == 0) return memory.ToArray();
                             memory.Write(buffer, 0, read.Result);
                         }
-                        throw new IOException("Слишком большой ответ DNS.");
+                        throw new IOException("Размер ответа DNS превышает 64 КБ.");
                     }
                 } catch { request.Abort(); token.ThrowIfCancellationRequested(); throw; }
             }
@@ -60,9 +60,9 @@ namespace SpotifyHostsTray
                     using (var memory = new MemoryStream(data)) {
                         var message = (DnsJson)new DataContractJsonSerializer(typeof(DnsJson)).ReadObject(memory);
                         if (message.Status != 0 || message.Answer == null) { SourceCatalog.Status[source.Id]="Нет адресов"; return; }
-                        SourceCatalog.Status[source.Id]=message.Answer.Count(x=>x.type==1 && Probe.IsPublicV4(x.data))+" адресов";
+                        SourceCatalog.Status[source.Id]=UiText.Addresses(message.Answer.Count(x=>x.type==1 && Probe.IsPublicV4(x.data)));
                         lock (output) foreach (var answer in message.Answer.Where(x => x.type == 1 && Probe.IsPublicV4(x.data)))
-                            output[answer.data] = source.Name+" · CDN напрямую";
+                            output[answer.data] = source.Name+" · прямой IP";
                     }
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception e) { token.ThrowIfCancellationRequested(); SourceCatalog.Status[source.Id]="Недоступен"; Log.Write(source.Name + " " + domain + ": " + e.GetBaseException().Message); }
@@ -79,7 +79,7 @@ namespace SpotifyHostsTray
                     string encoded = Convert.ToBase64String(query).TrimEnd('=').Replace('+','-').Replace('/','_');
                     var data = await Get(source.Address + (source.Address.Contains("?")?"&":"?")+"dns=" + encoded, "application/dns-message", timeout, token).ConfigureAwait(false);
                     string[] ips = DnsWire.Answers(data, query, domain);
-                    SourceCatalog.Status[source.Id]=ips.Length+" адресов";
+                    SourceCatalog.Status[source.Id]=UiText.Addresses(ips.Length);
                     lock (output) foreach (string ip in ips) output[ip] = name + " · Smart DNS";
                     Log.Write(name + " " + domain + ": " + (ips.Length == 0 ? "нет адресов" : String.Join(", ", ips)));
                 } catch (OperationCanceledException) { throw; }
@@ -107,7 +107,7 @@ namespace SpotifyHostsTray
         }
         static int Word(byte[] data, int offset)
         {
-            if (offset < 0 || offset + 2 > data.Length) throw new IOException("Обрезанный DNS-ответ.");
+            if (offset < 0 || offset + 2 > data.Length) throw new IOException("Сервер прислал неполный ответ DNS.");
             return data[offset] * 256 + data[offset + 1];
         }
         static string Name(byte[] data, ref int offset)
@@ -116,14 +116,14 @@ namespace SpotifyHostsTray
             var labels = new List<string>(); var visited = new HashSet<int>();
             while (true) {
                 if (position < 0 || position >= data.Length || !visited.Add(position) || visited.Count > 128)
-                    throw new IOException("Повреждённое сжатое DNS-имя.");
+                    throw new IOException("Не удалось прочитать сжатое имя в ответе DNS.");
                 int length = data[position++];
                 if ((length & 192) == 192) {
-                    if (position >= data.Length) throw new IOException("Обрезанный DNS-указатель.");
+                    if (position >= data.Length) throw new IOException("В ответе DNS не хватает данных для чтения указателя.");
                     if (end < 0) end = position + 1;
                     position = ((length & 63) << 8) | data[position]; continue;
                 }
-                if (length > 63 || position + length > data.Length) throw new IOException("Повреждённая DNS-метка.");
+                if (length > 63 || position + length > data.Length) throw new IOException("В ответе DNS повреждена часть доменного имени.");
                 if (length == 0) { if (end < 0) end = position; break; }
                 labels.Add(Encoding.ASCII.GetString(data, position, length).ToLowerInvariant()); position += length;
                 if (labels.Sum(x => x.Length + 1) > 254) throw new IOException("Слишком длинное DNS-имя.");
@@ -141,14 +141,14 @@ namespace SpotifyHostsTray
                 throw new IOException("DNS-ответ не соответствует запросу.");
             offset += 4;
             int records = Word(data,6) + Word(data,8) + Word(data,10);
-            if (records > 256) throw new IOException("Слишком много DNS-записей.");
+            if (records > 256) throw new IOException("Сервер вернул больше 256 записей DNS.");
             var addresses = new Dictionary<string,List<string>>();
             var aliases = new Dictionary<string,string>();
             for (int i = 0; i < records; i++) {
                 string owner = Name(data, ref offset);
                 int type = Word(data,offset), recordClass = Word(data,offset+2), length = Word(data,offset+8);
                 offset += 10;
-                if (offset + length > data.Length) throw new IOException("Обрезанная DNS-запись.");
+                if (offset + length > data.Length) throw new IOException("Сервер прислал неполную запись DNS.");
                 if (recordClass == 1 && type == 1 && length == 4) {
                     string ip = new IPAddress(data.Skip(offset).Take(4).ToArray()).ToString();
                     if (Probe.IsPublicV4(ip)) {
@@ -157,7 +157,7 @@ namespace SpotifyHostsTray
                     }
                 } else if (recordClass == 1 && type == 5) {
                     int nameOffset = offset; string alias = Name(data, ref nameOffset);
-                    if (nameOffset > offset + length) throw new IOException("Повреждённый CNAME.");
+                    if (nameOffset > offset + length) throw new IOException("В ответе DNS повреждена запись CNAME.");
                     aliases[owner] = alias;
                 }
                 offset += length;

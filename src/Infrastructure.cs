@@ -43,7 +43,7 @@ namespace SpotifyHostsTray
             }
             set {
                 string worker=InstalledWorkerPath;
-                if (value && worker.Length==0) throw new InvalidOperationException("Сначала установите фоновый помощник.");
+                if (value && worker.Length==0) throw new InvalidOperationException("Сначала установите помощника на вкладке «Настройки».");
                 using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
                     if (value) key.SetValue("SpotifyHostsTray", "\"" + worker + "\" --background");
                     else key.DeleteValue("SpotifyHostsTray", false);
@@ -57,18 +57,18 @@ namespace SpotifyHostsTray
             };
             using (var process = Process.Start(start)) {
                 await Task.Run(() => process.WaitForExit());
-                if (process.ExitCode != 0) throw new IOException("Установка не завершилась. Подтвердите запрос Windows под текущей учётной записью администратора.");
+                if (process.ExitCode != 0) throw new IOException("Не удалось установить помощника. Войдите в Windows под учётной записью администратора и подтвердите установку.");
             }
         }
         public static int InstallElevated(string expectedSid)
         {
             try {
-                if (!IsAdmin || Paths.Sid != expectedSid) throw new UnauthorizedAccessException("Установка требует повышения прав текущего пользователя.");
+                if (!IsAdmin || Paths.Sid != expectedSid) throw new UnauthorizedAccessException("Запустите установку с правами администратора из той же учётной записи Windows.");
                 bool wasInstalled=Installed;
                 bool previousStartup=Startup;
                 string folder = Path.GetDirectoryName(Paths.InstalledExe);
                 if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("Каталог установки не должен быть ссылкой.");
+                    throw new IOException("Папка установки оказалась ссылкой. Установка остановлена.");
                 Directory.CreateDirectory(folder);
                 // Never register an elevated task pointing into the user-writable project/downloads folder.
                 var acl = new DirectorySecurity();
@@ -80,7 +80,7 @@ namespace SpotifyHostsTray
                 Directory.SetAccessControl(folder, acl);
                 foreach (string destination in InstallLayout.PayloadPaths(folder))
                     if (File.Exists(destination) && (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Файлы установки не должны быть ссылками.");
+                        throw new IOException("Один из файлов программы заменён ссылкой. Установка остановлена.");
                 InstallLayout.CopyPayload(Application.ExecutablePath,folder);
                 foreach (string destination in InstallLayout.PayloadPaths(folder)) {
                     if (!File.Exists(destination)) continue;
@@ -95,7 +95,7 @@ namespace SpotifyHostsTray
                 dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
                 scheduler.Connect();
                 dynamic definition = scheduler.NewTask(0);
-                definition.RegistrationInfo.Description = "Spotify Hosts Tray: запись только разрешённых доменов Spotify. Запускается приложением по запросу.";
+                definition.RegistrationInfo.Description = "По запросу Spotify Hosts обновляет в файле hosts записи доменов Spotify.";
                 definition.Principal.UserId = Paths.Sid;
                 definition.Principal.LogonType = 3; // InteractiveToken: no stored password, no SYSTEM account.
                 definition.Principal.RunLevel = 1;
@@ -114,13 +114,13 @@ namespace SpotifyHostsTray
                 shortcut.TargetPath = Paths.InstalledExe;
                 shortcut.Arguments = "--settings";
                 shortcut.WorkingDirectory = folder;
-                shortcut.Description = "Настройки Spotify Hosts и управление приложением в трее";
+                shortcut.Description = "Открыть Spotify Hosts";
                 shortcut.Save();
                 Startup = !wasInstalled || previousStartup;
                 InstallLayout.RemoveLegacyFiles(folder);
-                Log.Write("Помощник установлен в Program Files; настройка автозапуска сохранена.");
+                Log.Write("Помощник установлен в Program Files. Настройки автозапуска сохранены.");
                 return 0;
-            } catch (Exception e) { Log.Write("Установка: " + e); MessageBox.Show(e.Message, "Spotify Hosts Tray — установка"); return 1; }
+            } catch (Exception e) { Log.Write("Ошибка установки помощника. " + e); MessageBox.Show(e.Message, "Установка Spotify Hosts"); return 1; }
         }
         static void AddAccess(DirectorySecurity acl, SecurityIdentifier sid, FileSystemRights rights)
         {
@@ -133,7 +133,7 @@ namespace SpotifyHostsTray
             string root = Path.GetDirectoryName(Paths.ProtectedData);
             foreach (string path in new[] { root, Paths.ProtectedData, Path.Combine(Paths.ProtectedData, "backups") }) {
                 if (Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("Каталог резервных копий не должен быть ссылкой.");
+                    throw new IOException("Папка резервных копий оказалась ссылкой. Запись отменена.");
                 Directory.CreateDirectory(path);
                 var acl = new DirectorySecurity(); acl.SetAccessRuleProtection(true, false);
                 acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
@@ -150,23 +150,29 @@ namespace SpotifyHostsTray
             WorkerRequest request = null;
             try {
                 if (!IsAdmin || !String.Equals(Application.ExecutablePath, Paths.InstalledExe, StringComparison.OrdinalIgnoreCase))
-                    throw new UnauthorizedAccessException("Фоновый помощник должен быть установлен.");
+                    throw new UnauthorizedAccessException("Установите помощника через настройки Spotify Hosts и повторите попытку.");
                 string requestPath = Paths.UserFile("request.json");
-                if (!File.Exists(requestPath) || new FileInfo(requestPath).Length > 16384) throw new IOException("Запрос отсутствует или слишком велик.");
+                if (!File.Exists(requestPath) || new FileInfo(requestPath).Length > 16384) throw new IOException("Помощник не нашёл файл запроса или его размер превышает 16 КБ. Повторите действие.");
                 request = Json.Read<WorkerRequest>(requestPath);
                 Guid requestId; DateTime created;
                 if (!Guid.TryParse(request.Id, out requestId) || !DateTime.TryParse(request.CreatedUtc, null,
                     System.Globalization.DateTimeStyles.RoundtripKind, out created) ||
                     Math.Abs((DateTime.UtcNow - created.ToUniversalTime()).TotalSeconds) > 120)
-                    throw new IOException("Запрос устарел или повреждён.");
+                    throw new IOException("Помощник получил устаревший или повреждённый запрос. Повторите действие.");
+                string[] selectedCustom = null;
+                if (request.Action == "apply" && request.Routes != null && request.Routes.Keys.Any(x => !Domains.Contains(x))) {
+                    var saved = Json.Read<Settings>(Paths.UserFile("settings.json"));
+                    saved.Validate();
+                    selectedCustom = saved.CustomDomains.Intersect(saved.SelectedDomains).ToArray();
+                }
                 ProtectData();
-                string message = HostWriter.Commit(Paths.Hosts, Path.Combine(Paths.ProtectedData, "backups"), request);
+                string message = HostWriter.Commit(Paths.Hosts, Path.Combine(Paths.ProtectedData, "backups"), request, selectedCustom);
                 DnsFlushResolverCache();
                 Json.Write(Paths.UserFile("reply.json"), new WorkerReply { Id = request.Id, Ok = true, Message = message });
                 Log.Write(message);
                 return 0;
             } catch (Exception e) {
-                Log.Write("Запись hosts: " + e.Message);
+                Log.Write("Не удалось обновить файл hosts. " + e.Message);
                 if (request != null) Json.Write(Paths.UserFile("reply.json"), new WorkerReply { Id = request.Id, Ok = false, Message = e.Message });
                 return 1;
             }
@@ -174,12 +180,14 @@ namespace SpotifyHostsTray
         public static async Task<string> ChangeHosts(string action, string ip, string[] domains, System.Collections.Generic.Dictionary<string,string> routes = null)
         {
             string worker=InstalledWorkerPath;
-            if (worker.Length==0) throw new InvalidOperationException("Нажмите «Установить помощник» в настройках. Это один запрос прав Windows.");
+            if (worker.Length==0) throw new InvalidOperationException("Откройте «Настройки» и нажмите «Установить помощника и включить автозапуск». Подтвердите запрос Windows.");
             if (routes != null) {
                 var version = new Version(FileVersionInfo.GetVersionInfo(worker).FileVersion);
-                if (version < new Version(1,2,0,0)) throw new InvalidOperationException("Обновите помощник: раздельные маршруты требуют версию 1.2.");
+                if (version < new Version(1,5,0,0) && routes.Keys.Any(x => !Domains.Contains(x)))
+                    throw new InvalidOperationException("Чтобы использовать свои домены, откройте «Настройки» и нажмите «Обновить помощника». Нужна версия 1.5.0 или новее.");
+                if (version < new Version(1,2,0,0)) throw new InvalidOperationException("Чтобы использовать разные IP для доменов Spotify, обновите помощника в настройках. Нужна версия 1.2 или новее.");
             }
-            var request = new WorkerRequest { Id = Guid.NewGuid().ToString("D"), Action = action, Ip = ip, Domains = domains,
+            var request = new WorkerRequest { Id = Guid.NewGuid().ToString("D"), Action = action, Ip = ip, Domains = routes == null ? domains : null,
                 Routes = routes, CreatedUtc = DateTime.UtcNow.ToString("o"), ExpectedHash = HostWriter.Hash(File.ReadAllBytes(Paths.Hosts)) };
             Json.Write(Paths.UserFile("request.json"), request);
             dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
@@ -194,7 +202,7 @@ namespace SpotifyHostsTray
                     return reply.Message;
                 } catch (IOException) { } // A writer may still have the result open.
             }
-            throw new TimeoutException("Помощник не ответил за 30 секунд. Проверьте Планировщик задач и журнал.");
+            throw new TimeoutException("Помощник не ответил за 30 секунд. Проверьте журнал Spotify Hosts и задание SpotifyHostsTray-Worker в планировщике Windows.");
         }
         public static async Task Uninstall()
         {
@@ -202,11 +210,11 @@ namespace SpotifyHostsTray
                 using (var process = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--uninstall " + Paths.Sid) {
                     UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) {
                     await Task.Run(() => process.WaitForExit());
-                    if (process.ExitCode != 0) throw new IOException("Удаление помощника не завершено.");
+                    if (process.ExitCode != 0) throw new IOException("Не удалось отключить помощника. Повторите попытку с правами администратора.");
                 }
                 return;
             }
-            if (UninstallElevated() != 0) throw new IOException("Удаление помощника не завершено.");
+            if (UninstallElevated() != 0) throw new IOException("Не удалось отключить помощника. Повторите попытку с правами администратора.");
         }
         public static int UninstallElevated()
         {

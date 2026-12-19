@@ -29,11 +29,119 @@ static class CoreTests
         bytes.AddRange(new byte[] { 0,1,0,1,0,0,0,60,0,4 });
         bytes.AddRange(System.Net.IPAddress.Parse(ip).GetAddressBytes()); return bytes.ToArray();
     }
+    static void CheckLog(string folder)
+    {
+        var now = new DateTime(2026, 1, 20, 12, 0, 0);
+        string file = Path.Combine(folder, "history.log");
+        var log = new ActivityLog(file);
+        log.Append(now.AddDays(-8), "old archived\r\nobsolete line");
+        log.Append(now.AddDays(-7), "exactly seven days");
+        File.Move(file, file + ".previous");
+        log.Append(now.AddDays(-7).AddSeconds(-1), "old current");
+        log.Append(now, "first line\r\nsecond line");
+        string revision = log.Revision;
+        log.Append(now, "latest");
+        string text = log.NewestFirst();
+        Assert(revision != log.Revision && text.StartsWith("2026-01-20 12:00:00  latest\r\n"), "Last write appears first even for matching timestamps");
+        Assert(text.Contains("first line\r\nsecond line") && text.Contains("old archived"), "Multiline entries and rotated log are shown intact");
+        log.Prune(now, 0);
+        Assert(log.NewestFirst() == text, "Zero days disables age-based log cleanup");
+        log.Prune(now, 7);
+        text = log.NewestFirst();
+        Assert(!text.Contains("old ") && !text.Contains("obsolete") && text.Contains("exactly seven days") && text.Contains("second line"),
+            "Cleanup removes only whole expired records from both logs");
+        log.Clear();
+        Assert(!File.Exists(file) && !File.Exists(file + ".previous") && log.NewestFirst() == "", "Clear removes both files");
+        log.Append(now, "after clear");
+        Assert(log.NewestFirst().Contains("after clear"), "Logging resumes normally after clear");
+    }
+
+    static void CheckUserText()
+    {
+        Assert(UiText.Addresses(0) == "Нет адресов" && UiText.Addresses(1) == "1 адрес" &&
+            UiText.Addresses(2) == "2 адреса" && UiText.Addresses(5) == "5 адресов", "Address counts use the correct Russian form");
+        Assert(UiText.Addresses(11) == "11 адресов" && UiText.Addresses(14) == "14 адресов" &&
+            UiText.Addresses(21) == "21 адрес" && UiText.Addresses(122) == "122 адреса", "Address counts handle teens and larger numbers");
+        Assert(UiText.ForDomains(1) == "для 1 домена" && UiText.ForDomains(11) == "для 11 доменов" &&
+            UiText.DomainsChecked(24) == "24 домена", "Domain counts agree with their context");
+        Assert(UiText.AfterAttempts(1) == "За 1 попытку" && UiText.AfterAttempts(2) == "За 2 попытки" &&
+            UiText.AfterAttempts(15) == "За 15 попыток", "Retry descriptions use the right noun form");
+        Assert(UiText.WithCovers("Готово", new ProbeResult()) == "Готово" &&
+            UiText.WithCovers("Готово", new ProbeResult { CoverGood = 0, CoverTotal = 3 }).EndsWith("0/3"),
+            "Disabled covers omit the score, failed checks retain it");
+        Assert(UiText.InvalidDomain("example.com").Contains("example.spotify.com") &&
+            UiText.InvalidDomain("217.60.179.6").Contains("нижнее поле") &&
+            UiText.InvalidDomain("::1").Contains("IPv6"), "Domain guidance distinguishes a name, IPv4 and IPv6");
+        Assert(UiText.Passed("api.spotify.com", "401").Contains("проверка пройдена (HTTP 401)"), "A successful API probe explains its HTTP code");
+    }
+
+    static void CheckCustomDomains(string folder)
+    {
+        const string name = "example.spotify.com";
+        foreach (string invalid in new[] { "example.com", "spotify.com.bad.test", "fakespotify.com", "api.spotify.com",
+            "*.spotify.com", ".spotify.com", "a..spotify.com", "-bad.spotify.com", "bad-.spotify.com",
+            "bad.spotif\u0443.com", "127.0.0.1", "https://a.spotify.com", "a.spotify.com:80", "a.spotify.com/path",
+            "1.2.3.4 b.spotify.com", "a.spotify.com\n", "a.spotify.com\r\n1.1.1.1 x.spotify.com",
+            new string('x',64) + ".spotify.com", String.Concat(Enumerable.Repeat("valid.", 41)) + "scdn.co." + name })
+            Assert(!Domains.IsCustomName(invalid), "Reject invalid or built-in custom name " + invalid.Replace("\r", "").Replace("\n", ""));
+        Throws(() => Domains.ValidateCustom(new[] { name, name.ToUpperInvariant() }), "Reject custom domain duplicates regardless of case");
+        Throws(() => Domains.ValidateCustom(Enumerable.Range(0, 33).Select(i => "site" + i + ".spotify.com")), "Limit custom entries");
+        Throws(() => new Settings { SelectedDomains = new[] { name } }.Validate(), "Unknown selection requires an explicit custom entry");
+        var settings = new Settings {
+            CustomDomains = new[] { name.ToUpperInvariant(), "my-site.cdn.spotifycdn.com", "unused.scdn.co" },
+            SelectedDomains = Domains.Default.Concat(new[] { name, "my-site.cdn.spotifycdn.com" }).ToArray(),
+            LogDays = 0, OverviewTop = 500, OverviewBottom = 270
+        };
+        settings.Validate();
+        var file = Path.Combine(folder, "custom.json");
+        Json.Write(file, settings.Copy());
+        var read = Json.Read<Settings>(file); read.Validate();
+        Assert(read.CustomDomains.Contains(name) && read.CustomDomains.Contains("unused.scdn.co") && !read.SelectedDomains.Contains("unused.scdn.co"),
+            "Keep checked and unchecked names separately after restart");
+        Assert(read.OverviewTop == 500 && read.OverviewBottom == 270 && read.LogDays == 0, "Pane sizes and disabled log cleanup survive save and reload");
+        File.WriteAllText(file, "{\"Schema\":5,\"AutoAttempts\":0,\"SelectedDomains\":[\"api.spotify.com\"]}");
+        var old = Json.Read<Settings>(file); old.Validate();
+        Assert(old.LogDays == 7 && old.AutoAttempts == 0 && old.CustomDomains.Length == 0 && old.OverviewTop > 0 &&
+            old.SelectedDomains.SequenceEqual(new[] { "api.spotify.com" }), "Pre-1.5 settings retain choices and get safe defaults");
+        var result = Probe.CheckCandidate(read, "217.60.179.6", "local", (ip, domain, timeout, token) => {
+            if (domain == "my-site.cdn.spotifycdn.com") throw new IOException("no route");
+            return System.Threading.Tasks.Task.FromResult("200");
+        }, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+        Assert(result.Good && result.Routes.ContainsKey(name) && result.SkippedDomains.Contains("my-site.cdn.spotifycdn.com") &&
+            !result.Routes.ContainsKey("unused.scdn.co"), "Optional custom names use the probe and only checked successes reach the map");
+        var onlyCustom = new Settings { CustomDomains = new[] { name }, SelectedDomains = new[] { name } };
+        onlyCustom.Validate();
+        var unavailable = Probe.CheckCandidate(onlyCustom, "217.60.179.6", "local", (ip, domain, timeout, token) => {
+            if (domain == name) throw new IOException("offline");
+            return System.Threading.Tasks.Task.FromResult("401");
+        }, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+        Assert(!unavailable.Good && unavailable.Routes.Count == 0, "A working control API alone cannot apply an empty custom-only result");
+        string original = "10.1.2.3 manual.spotify.com # keep\r\n";
+        string hosts = Path.Combine(folder, "custom-hosts"), backups = Path.Combine(folder, "custom-backups");
+        File.WriteAllText(hosts, original);
+        var request = Request(hosts, "apply", result.Ip);
+        request.Routes = result.Routes;
+        Throws(() => HostWriter.Commit(hosts, backups, request), "Worker requires a separately allowed custom name");
+        Throws(() => HostsText.Apply(original, result.Routes, new[] { "example.com" }), "Invalid allowlist cannot expand the worker scope");
+        Throws(() => HostsText.Apply("10.1.2.3 EXAMPLE.SPOTIFY.COM\n", result.Routes, new[] { name }), "Conflicting manual custom aliases are protected");
+        HostWriter.Commit(hosts, backups, request, read.CustomDomains.Intersect(read.SelectedDomains));
+        string applied = File.ReadAllText(hosts);
+        Assert(HostsText.ExtractSpotify(applied).Contains(name) && HostsText.Apply(applied, result.Routes, new[] { name }) == applied,
+            "Custom result is visible and reapplying is idempotent");
+        Assert(HostsText.RemoveSpotify(applied) == original && HostsText.RestoreSpotify(applied, original) == original,
+            "Disable and restore remove managed custom entries and preserve manual ones");
+        Assert(!HostsText.Apply(applied, result.Ip, Domains.Default).Contains(name), "Next apply drops removed custom names");
+    }
+
     public static int Main()
     {
         string scratch = Path.Combine(Path.GetTempPath(), "SpotifyHostsTray-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
+        Log.Store = new ActivityLog(Path.Combine(scratch, "activity.log"));
         try {
+            CheckUserText();
+            CheckLog(scratch);
+            CheckCustomDomains(scratch);
             string original = "# local settings\r\n127.0.0.1 localhost\r\n188.130.251.99 API.SPOTIFY.COM intranet.example # keep this\r\n" +
                 "188.130.251.99 open.spotify.com\r\n::1 ipv6.example api-partner.spotify.com\r\n# spotify.com in a comment\r\n";
             string applied = HostsText.Apply(original, "217.60.179.6", Domains.Default);

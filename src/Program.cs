@@ -47,7 +47,7 @@ namespace SpotifyHostsTray
             if(args.Length>0 && args[0]=="--cleanup-legacy-uninstaller") {
                 if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
                 try { InstallLayout.RemoveLegacyUninstaller(Path.GetDirectoryName(Paths.InstalledExe)); return 0; }
-                catch(Exception e) { Log.Write("Очистка прежнего каталога удаления: "+e.Message); return 1; }
+                catch(Exception e) { Log.Write("Не удалось удалить старые файлы из папки uninstall. "+e.Message); return 1; }
             }
             if (args.Length > 0 && args[0] == "--worker") return Integration.Worker();
             if (args.Length > 1 && args[0] == "--uninstall") {
@@ -60,14 +60,14 @@ namespace SpotifyHostsTray
                     var settings = Settings.Load();
                     var found = Probe.Discover(settings,r=>{},CancellationToken.None).GetAwaiter().GetResult();
                     var best = Probe.Best(found,settings.LastIp);
-                    if (best == null) throw new IOException("Не найден маршрут API.");
+                    if (best == null) throw new IOException("Ни один сервер API Spotify не прошёл проверку.");
                     Json.Write(args[1],best); return 0;
                 } catch (Exception e) { File.WriteAllText(args[1]+".error",e.ToString()); return 1; }
             }
             if (args.Length > 2 && args[0] == "--apply-report") {
                 try {
                     var report = Json.Read<ProbeResult>(args[1]);
-                    if (!report.Good || report.Routes == null || report.Routes.Count == 0) throw new IOException("Нет проверенных маршрутов.");
+                    if (!report.Good || report.Routes == null || report.Routes.Count == 0) throw new IOException("В отчёте нет адресов, которые прошли проверку.");
                     string message = Integration.ChangeHosts("apply",report.Ip,report.WorkingDomains,report.Routes).GetAwaiter().GetResult();
                     var settings = Settings.Load(); settings.LastIp = report.Ip;
                     settings.LastCoverIps = report.Routes.Where(x=>Domains.Covers.Contains(x.Key)).ToDictionary(x=>x.Key,x=>x.Value);
@@ -103,11 +103,11 @@ namespace SpotifyHostsTray
             ExitEvent = new EventWaitHandle(false,EventResetMode.AutoReset,InstanceControl.ExitEventName+(Preview?"-preview":""));
             if (!isNew) { ShowEvent.Set(); instance.Dispose(); ShowEvent.Dispose(); ExitEvent.Dispose(); return 0; }
             try {
-                Application.ThreadException += (s, e) => { Log.Write(e.Exception.ToString()); MessageBox.Show(e.Exception.Message, "Spotify Hosts Tray"); };
+                Application.ThreadException += (s, e) => { Log.Write(e.Exception.ToString()); MessageBox.Show(e.Exception.Message, "Spotify Hosts"); };
                 Application.Run(new TrayContext(args.Contains("--settings") || Preview ||
                     (!args.Contains("--background") && !Integration.Installed)));
                 return 0;
-            } catch (Exception e) { Log.Write(e.ToString()); MessageBox.Show(e.Message, "Spotify Hosts Tray"); return 1; }
+            } catch (Exception e) { Log.Write(e.ToString()); MessageBox.Show(e.Message, "Spotify Hosts"); return 1; }
             finally { instance.ReleaseMutex(); instance.Dispose(); ShowEvent.Dispose(); ExitEvent.Dispose(); }
         }
     }

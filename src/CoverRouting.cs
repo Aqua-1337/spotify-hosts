@@ -31,7 +31,7 @@ namespace SpotifyHostsTray
                     new Dictionary<string,string>();
                 string previous;
                 if(settings.DirectCovers && settings.LastCoverIps.TryGetValue(domain,out previous) && !candidates.ContainsKey(previous))
-                    candidates[previous]="Последний проверенный CDN";
+                    candidates[previous]="IP из прошлой проверки";
                 if(!candidates.ContainsKey(result.Ip)) candidates[result.Ip]="Сервер API";
                 Action onAttempt=()=>{Interlocked.Increment(ref result.CoverAttempts); if(progress!=null) progress(result);};
                 Func<Dictionary<string,string>,Task<string>> stage=async input=>{
@@ -54,11 +54,11 @@ namespace SpotifyHostsTray
                 lock(result.Routes) {
                     if(chosen!=null) {
                         result.Routes[domain]=chosen; result.CoverGood++;
-                        string message=domain+" → "+chosen+" ("+source+"; проверены 2 обложки)";
+                        string message=domain+" → "+chosen+" ("+source+", обе обложки загрузились)";
                         detail.Add(message); Log.Write(message);
                     } else {
                         skipped.Add(domain);
-                        detail.Add(domain+" — рабочий маршрут не найден; перебрано адресов: "+attempted.Count);
+                        detail.Add(domain+" · обложки не загрузились ("+UiText.Addresses(attempted.Count)+")");
                     }
                 }
                 if(progress!=null) progress(result);
@@ -66,7 +66,8 @@ namespace SpotifyHostsTray
             result.WorkingDomains=result.Routes.Keys.ToArray();
             result.SkippedDomains=skipped.Distinct().ToArray();
             result.CoverCheckComplete=true;
-            result.Detail+="\r\nОБЛОЖКИ "+result.CoverGood+"/"+result.CoverTotal+":\r\n"+String.Join("\r\n",detail);
+            if (result.CoverTotal > 0)
+                result.Detail += "\r\nОбложки " + result.CoverGood + "/" + result.CoverTotal + "\r\n" + String.Join("\r\n", detail);
             result.Milliseconds+=watch.ElapsedMilliseconds;
         }
         internal static async Task<string> Find(string domain, Dictionary<string,string> candidates, Settings settings,

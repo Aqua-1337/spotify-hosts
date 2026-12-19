@@ -1,11 +1,11 @@
-param([switch]$SkipBuild, [string]$BuildDirectory = 'release\package-build')
+﻿param([switch]$SkipBuild, [string]$BuildDirectory = 'release\package-build')
 
 $ErrorActionPreference = 'Stop'
 $projectDir = $PSScriptRoot
 if (-not $SkipBuild) { & (Join-Path $projectDir 'build.ps1') -OutputDirectory $BuildDirectory }
 
 $builtExe = Join-Path (Join-Path $projectDir $BuildDirectory) 'SpotifyHosts.exe'
-if (-not (Test-Path -LiteralPath $builtExe)) { throw 'Run build.ps1 first.' }
+if (-not (Test-Path -LiteralPath $builtExe)) { throw 'Не найден SpotifyHosts.exe. Запустите .\package.ps1 без параметра -SkipBuild.' }
 $fileVersion = [version][System.Diagnostics.FileVersionInfo]::GetVersionInfo($builtExe).FileVersion
 $packageVersion = '{0}.{1}.{2}' -f $fileVersion.Major, $fileVersion.Minor, $fileVersion.Build
 $distDir = Join-Path $projectDir 'dist'
@@ -26,12 +26,12 @@ try {
         [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT,
             'archive_path=' + $zipPath + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
     }
-    Write-Output ('Packaged Spotify Hosts ' + $packageVersion + ': ' + $distDir)
+    Write-Output ('Архив Spotify Hosts ' + $packageVersion + ' сохранён в ' + $zipPath)
 } finally {
     $resolvedStage = [System.IO.Path]::GetFullPath($stageDir)
     $resolvedDist = [System.IO.Path]::GetFullPath($distDir).TrimEnd('\') + '\'
     if (-not $resolvedStage.StartsWith($resolvedDist, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Refusing to remove a staging directory outside dist.'
+        throw 'Временная папка оказалась за пределами dist. Скрипт оставил её на месте.'
     }
     if (Test-Path -LiteralPath $resolvedStage) { Remove-Item -LiteralPath $resolvedStage -Recurse -Force }
 }

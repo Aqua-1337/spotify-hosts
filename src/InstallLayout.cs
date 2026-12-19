@@ -33,7 +33,7 @@ namespace SpotifyHostsTray
             var sources=new[]{sourceExecutable,ConfigurationFor(sourceExecutable),Path.Combine(sourceDirectory,"LICENSE")};
             var destinations=PayloadPaths(installDirectory);
             foreach(string source in sources)
-                if(!File.Exists(source)) throw new FileNotFoundException("Не найден файл комплекта программы: "+Path.GetFileName(source),source);
+                if(!File.Exists(source)) throw new FileNotFoundException("В папке программы нет файла " + Path.GetFileName(source) + ". Запустите установщик ещё раз.",source);
             for(int i=0;i<sources.Length;i++)
                 if(!SamePath(sources[i],destinations[i])) File.Copy(sources[i],destinations[i],true);
         }
@@ -42,9 +42,9 @@ namespace SpotifyHostsTray
             string root=Path.GetFullPath(installDirectory).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
             foreach(string name in LegacyNames) {
                 string path=Path.GetFullPath(Path.Combine(root,name));
-                if(!path.StartsWith(root,StringComparison.OrdinalIgnoreCase)) throw new IOException("Неверный путь старого файла.");
+                if(!path.StartsWith(root,StringComparison.OrdinalIgnoreCase)) throw new IOException("Файл старой версии находится за пределами папки программы. Удаление отменено.");
                 if(!File.Exists(path)) continue;
-                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException("Старый файл установки не должен быть ссылкой: "+name);
+                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException("Файл " + name + " заменён ссылкой. Удаление отменено.");
                 File.Delete(path);
             }
         }
@@ -55,11 +55,11 @@ namespace SpotifyHostsTray
             if(!File.Exists(Path.Combine(root,"unins000.exe")) || !File.Exists(Path.Combine(root,"unins000.dat"))) return;
             string old=Path.Combine(root,"uninstall");
             if(!Directory.Exists(old)) return;
-            if((File.GetAttributes(old)&FileAttributes.ReparsePoint)!=0) throw new IOException("Старый каталог удаления не должен быть ссылкой.");
+            if((File.GetAttributes(old)&FileAttributes.ReparsePoint)!=0) throw new IOException("Старая папка uninstall оказалась ссылкой. Программа оставила её на месте.");
             foreach(string name in new[]{"unins000.exe","unins000.dat","unins000.msg"}) {
                 string path=Path.Combine(old,name);
                 if(!File.Exists(path)) continue;
-                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException("Старый файл удаления не должен быть ссылкой.");
+                if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException("Файл старой версии в папке uninstall оказался ссылкой. Удаление отменено.");
                 File.Delete(path);
             }
             if(Directory.GetFileSystemEntries(old).Length==0) Directory.Delete(old,false);

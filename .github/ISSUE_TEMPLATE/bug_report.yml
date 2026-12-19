@@ -1,28 +1,28 @@
-name: Ошибка
-description: Сообщить о проблеме с проверкой или применением маршрутов
+name: Сообщить об ошибке
+description: Опишите проблему с установкой, интерфейсом или подключением к Spotify.
 body:
   - type: input
     id: version
     attributes:
-      label: Версия Spotify Hosts и Windows
-      placeholder: Например, 1.3.0 и Windows 11
+      label: Какие версии Spotify Hosts и Windows вы используете?
+      placeholder: Например, 1.5.0 и Windows 11
     validations:
       required: true
   - type: textarea
     id: problem
     attributes:
-      label: Что произошло
-      description: Что не работает, что показывает API и сколько доменов обложек прошло проверку?
+      label: Что пошло не так?
+      description: Что вы ожидали увидеть и что произошло? Если дело в подключении, укажите результат проверки API и обложек на вкладке «Обзор».
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Как повторить
-      description: Ручная или автоматическая проверка, выбранный профиль, изменённые источники.
+      label: Как повторить ошибку?
+      description: Перечислите свои действия по порядку. Если ошибка возникла во время проверки, укажите, как она запустилась и какой профиль вы выбрали.
   - type: textarea
     id: log
     attributes:
       label: Фрагмент журнала
-      description: При необходимости удалите личные пути из текста перед отправкой.
+      description: Вставьте несколько строк с вкладки «Журнал» за время ошибки. Перед отправкой уберите личные данные, в том числе имя пользователя в путях к файлам.
       render: text
