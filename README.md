@@ -5,7 +5,7 @@
 и записывает проверенные IP в файл `hosts`. Настройки DNS в Windows остаются прежними.
 
 **[Скачать для Windows x64](https://github.com/Aqua-1337/spotify-hosts/releases/latest)** ·
-[Что нового](https://github.com/Aqua-1337/spotify-hosts/blob/main/CHANGELOG.md) ·
+[История изменений](https://github.com/Aqua-1337/spotify-hosts/releases) ·
 [Сообщить об ошибке](https://github.com/Aqua-1337/spotify-hosts/issues)
 
 ## Первый запуск
