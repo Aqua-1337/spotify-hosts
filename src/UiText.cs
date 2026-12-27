@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Linq;
 
 namespace SpotifyHostsTray
 {
@@ -41,6 +42,19 @@ namespace SpotifyHostsTray
         internal static string Passed(string domain, string status)
         {
             return domain + " · проверка пройдена (HTTP " + status + ")";
+        }
+
+        internal static string ServerStatus(ProbeResult result)
+        {
+            if (!string.IsNullOrEmpty(result.PendingStatus)) return result.PendingStatus;
+            if (result.CheckingAlternatives) return "Подбор других IP";
+            if (!result.Good) return "Не прошёл проверку";
+            string summary = result.CheckingCovers && result.CoverTotal > 0 ? "API ОК · проверка обложек" :
+                result.CoverTotal > 0 && !result.CoverCheckComplete ? "API ОК · обложки не проверены" :
+                WithCovers("API ОК", result);
+            int missed = result.SkippedDomains.Count(x => !Domains.Covers.Contains(x));
+            if (missed != 0) summary += " · пропущено " + missed;
+            return summary;
         }
 
         internal static string InvalidDomain(string name)

@@ -5,7 +5,7 @@
   #error OutputDir must point to the output directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.5.0"
+  #define AppVersion "1.6.0"
 #endif
 
 [Setup]
@@ -31,7 +31,9 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile={#PayloadDir}\app.ico
-UninstallDisplayIcon={app}\SpotifyHosts.exe
+WizardSmallImageFile={#PayloadDir}\wizard-small.png
+WizardImageFile={#PayloadDir}\wizard-side.png
+UninstallDisplayIcon={app}\SpotifyHosts.exe,-32512
 UninstallFilesDir={app}
 CloseApplications=yes
 RestartApplications=no

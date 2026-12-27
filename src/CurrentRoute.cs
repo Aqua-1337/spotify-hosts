@@ -18,6 +18,11 @@ namespace SpotifyHostsTray
         internal static async Task<ProbeResult> Recheck(ProbeResult candidate,Settings settings,CancellationToken token,
             Func<string,string,int,CancellationToken,string,Task<string>> endpoint=null)
         {
+            if (candidate.Routes == null || candidate.Routes.Count == 0 || !Probe.IsPublicV4(candidate.Ip) ||
+                candidate.Routes.Any(x => !settings.SelectedDomains.Contains(x.Key) || !Probe.IsPublicV4(x.Value)) ||
+                (candidate.Routes.ContainsKey("api.spotify.com") && candidate.Routes["api.spotify.com"] != candidate.Ip))
+                throw new InvalidDataException("Список адресов устарел. Нажмите «Проверить сейчас».");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             var verified=await Check(settings,token,(domain,ct)=>{
                 string ip;
                 if(candidate.Routes.TryGetValue(domain,out ip)) return Task.FromResult(new[]{ip});
@@ -25,6 +30,7 @@ namespace SpotifyHostsTray
             },endpoint).ConfigureAwait(false);
             verified.Ip=candidate.Ip;
             verified.Source=candidate.Source;
+            verified.Milliseconds=watch.ElapsedMilliseconds;
             verified.Detail="Повторная проверка перед записью в hosts\r\n"+verified.Detail;
             return verified;
         }
@@ -49,7 +55,7 @@ namespace SpotifyHostsTray
                 }
             };
             string apiIp="";
-            var result=await Probe.CheckCandidate(settings,"","Текущий маршрут",async (unused,domain,seconds,ct)=>{
+            var result=await Probe.CheckCandidate(settings,"","Системный DNS",async (unused,domain,seconds,ct)=>{
                 Exception failure=null;
                 foreach(string ip in (await addresses(domain).ConfigureAwait(false)).Where(Probe.IsPublicV4).Distinct()) {
                     ct.ThrowIfCancellationRequested();
@@ -71,7 +77,7 @@ namespace SpotifyHostsTray
                 try {
                     var ips=(await addresses(domain).ConfigureAwait(false)).Where(Probe.IsPublicV4).Distinct()
                         .ToDictionary(x=>x,x=>"Текущий адрес из DNS или hosts");
-                    chosen=await CoverRouting.Find(domain,ips,settings,endpoint,token).ConfigureAwait(false);
+                    if (ips.Count > 0) chosen=await CoverRouting.Find(domain,ips,settings,endpoint,token).ConfigureAwait(false);
                 } catch(OperationCanceledException) { throw; }
                 catch(Exception) { token.ThrowIfCancellationRequested(); }
                 lock(observed) {
@@ -85,6 +91,10 @@ namespace SpotifyHostsTray
             result.SkippedDomains=missing.ToArray();
             result.CoverCheckComplete=true;
             if (result.CoverTotal > 0) result.Detail += "\r\nОбложки " + result.CoverGood + "/" + result.CoverTotal;
+            foreach (var pair in result.Routes.Where(x => Domains.Covers.Contains(x.Key) || x.Value != apiIp))
+                result.Detail += "\r\n" + pair.Key + " → " + pair.Value;
+            foreach (string name in missing.Where(x => Domains.Covers.Contains(x)))
+                result.Detail += "\r\n" + name + " · нет проверенного адреса";
             return result;
         }
     }

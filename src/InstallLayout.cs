@@ -4,6 +4,33 @@ using System.Linq;
 
 namespace SpotifyHostsTray
 {
+    enum WorkerState { Missing, Repair, Outdated, Ready, Newer }
+
+    sealed class WorkerInfo
+    {
+        internal readonly WorkerState State;
+        internal readonly string Description, Action;
+        internal bool Ready { get { return State == WorkerState.Ready; } }
+        internal static readonly WorkerInfo Missing = new WorkerInfo(WorkerState.Missing, "Помощник нужен для записи в hosts", "Установить");
+        internal static readonly WorkerInfo Repair = new WorkerInfo(WorkerState.Repair, "Не удалось проверить помощника. Попробуйте переустановить его.", "Переустановить");
+
+        WorkerInfo(WorkerState state, string description, string action)
+        {
+            State = state; Description = description; Action = action;
+        }
+        internal static WorkerInfo Compare(Version installed, Version program, bool configured)
+        {
+            if (installed == null || installed.Build < 0) return Repair;
+            string number = installed.ToString(3);
+            if (installed > program)
+                return new WorkerInfo(WorkerState.Newer, "Помощник " + number + " новее программы. Откройте последнюю версию Spotify Hosts.", "Переустановить");
+            if (installed < program)
+                return new WorkerInfo(WorkerState.Outdated, "Помощник " + number + " устарел", "Обновить");
+            if (!configured) return Repair;
+            return new WorkerInfo(WorkerState.Ready, "Помощник " + number + " готов к работе", "Переустановить");
+        }
+    }
+
     static class InstallLayout
     {
         public const string ExecutableName="SpotifyHosts.exe";

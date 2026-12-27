@@ -17,10 +17,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Сборка приложения
+      - name: Собрать приложение
         shell: powershell
         run: .\build.ps1 -OutputDirectory 'release\package-build'
-      - name: Сборка установщика
+      - name: Собрать установщик
         id: setup
         shell: powershell
         run: .\build-setup.ps1 -SkipBuild -DownloadCompiler
@@ -47,7 +47,7 @@ jobs:
         with:
           name: SpotifyHosts
           path: dist
-      - name: Публикация релиза с установщиком
+      - name: Опубликовать релиз с установщиком
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,7 +55,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $assets = @(Get-ChildItem -LiteralPath 'dist' -File -Filter '*-Setup.exe')
+          $assets = @(Get-ChildItem -LiteralPath 'dist' -Recurse -File -Filter '*-Setup.exe')
           if ($assets.Count -ne 1 -or $assets[0].Name -notmatch '^SpotifyHosts-(\d+\.\d+\.\d+)-Setup\.exe$') { throw 'Expected one offline installer.' }
           $packageVersion = $Matches[1]
           $expectedTag = 'v' + $packageVersion

@@ -5,18 +5,32 @@ using System.Windows.Forms;
 
 namespace SpotifyHostsTray
 {
-    sealed class LogView : TextBox
+    sealed class LogView : ScrollText
     {
         const int GetFirstVisibleLine = 0xCE, LineScroll = 0xB6;
         [DllImport("user32.dll")]
         static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
         string revision;
+        bool dragging;
+        int topCharacter, originalWidth;
 
         internal LogView()
         {
-            BackColor = Theme.Background; ForeColor = Theme.Text; BorderStyle = BorderStyle.FixedSingle;
-            Multiline = true; ScrollBars = ScrollBars.Vertical; Font = new Font("Consolas", 10);
-            Dock = DockStyle.Fill; ReadOnly = true; MaxLength = 0;
+            ReadOnly = true;
+        }
+
+        internal void BeginDragResize()
+        {
+            dragging = true;
+            originalWidth = Width;
+            topCharacter = GetFirstCharIndexFromLine(FirstLine);
+        }
+        internal void EndDragResize()
+        {
+            if (!dragging) return;
+            dragging = false;
+            if (Width != originalWidth && topCharacter >= 0)
+                ScrollToLine(GetLineFromCharIndex(Math.Min(topCharacter,TextLength)));
         }
 
         internal int FirstLine { get { return SendMessage(Handle, GetFirstVisibleLine, IntPtr.Zero, IntPtr.Zero).ToInt32(); } }
@@ -27,6 +41,7 @@ namespace SpotifyHostsTray
 
         internal void RefreshFrom(ActivityLog log, bool reset)
         {
+            if (dragging) return;
             try {
                 string stamp = log.Revision;
                 if (reset || revision != stamp) {
@@ -39,6 +54,7 @@ namespace SpotifyHostsTray
 
         internal void ShowEntries(string text, bool reset)
         {
+            text = text.Replace("\r\n","\n");
             int first = reset ? 0 : FirstLine;
             int anchor = first > 0 ? GetFirstCharIndexFromLine(first) : 0;
             int start = SelectionStart, length = SelectionLength;

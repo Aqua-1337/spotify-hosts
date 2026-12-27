@@ -1,9 +1,10 @@
 # Автор
 
-[Aqua-1337](https://github.com/Aqua-1337) разработал и поддерживает Spotify Hosts.
+Spotify Hosts разрабатывает и поддерживает [Aqua-1337](https://github.com/Aqua-1337).
 
-Ещё до выхода программы пользователи [обсуждали на GitHub](https://github.com/Flowseal/zapret-discord-youtube/issues/1136),
-как вернуть статус Spotify в Discord с помощью файла `hosts`.
+Как вернуть статус Spotify в Discord с помощью файла `hosts`, пользователи
+[обсуждали на GitHub](https://github.com/Flowseal/zapret-discord-youtube/issues/1136)
+ещё до выхода программы.
 
-В [инструкции по источникам](docs/SOURCES.md#стандартные-источники) перечислены сервисы,
-у которых Spotify Hosts запрашивает IP для проверки.
+[Список источников](docs/SOURCES.md#стандартные-источники) показывает, откуда
+программа получает IP для проверки.

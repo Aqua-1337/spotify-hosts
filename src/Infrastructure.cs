@@ -19,19 +19,59 @@ namespace SpotifyHostsTray
             get { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
         }
         static string InstallDirectory { get { return Path.GetDirectoryName(Paths.InstalledExe); } }
+        const int TaskNotFound = unchecked((int)0x80070002);
+        static object TaskFolder()
+        {
+            dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            scheduler.Connect();
+            return scheduler.GetFolder("\\");
+        }
+
+        // The COM binder can translate ERROR_FILE_NOT_FOUND to FileNotFoundException.
+        // Only a failed lookup of this task means the helper is absent.
+        static object FindWorker(object folder)
+        {
+            try { return ((dynamic)folder).GetTask(Paths.WorkerTask); }
+            catch (Exception error) {
+                if (error.HResult == TaskNotFound) return null;
+                throw;
+            }
+        }
         public static string InstalledWorkerPath
         {
             get {
                 try {
-                    dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
-                    scheduler.Connect();
-                    dynamic task = scheduler.GetFolder("\\").GetTask(Paths.WorkerTask);
+                    dynamic task = FindWorker(TaskFolder());
+                    if ((object)task == null) return "";
                     string path=(string)task.Definition.Actions.Item(1).Path;
                     return InstallLayout.IsWorkerPath(path,InstallDirectory) && File.Exists(path)?Path.GetFullPath(path):"";
                 } catch { return ""; }
             }
         }
         public static bool Installed { get { return InstalledWorkerPath.Length>0; } }
+        internal static WorkerInfo InspectWorker()
+        {
+            try { return InspectWorker(TaskFolder()); }
+            catch { return WorkerInfo.Repair; }
+        }
+        internal static WorkerInfo InspectWorker(object folder)
+        {
+            try {
+                dynamic task = FindWorker(folder);
+                if ((object)task == null) return WorkerInfo.Missing;
+                dynamic definition = task.Definition;
+                dynamic action = definition.Actions.Item(1);
+                string path = (string)action.Path;
+                if (!InstallLayout.IsWorkerPath(path,InstallDirectory) || !File.Exists(path)) return WorkerInfo.Repair;
+                Version installed;
+                if (!Version.TryParse(FileVersionInfo.GetVersionInfo(path).FileVersion, out installed)) return WorkerInfo.Repair;
+                bool configured = (bool)task.Enabled && (bool)definition.Settings.AllowDemandStart &&
+                    (int)definition.Actions.Count == 1 && (string)action.Arguments == "--worker" &&
+                    (int)definition.Principal.RunLevel == 1 && InstallLayout.SamePath(path,Paths.InstalledExe) &&
+                    File.Exists(InstallLayout.ConfigurationFor(path));
+                return WorkerInfo.Compare(installed, typeof(Integration).Assembly.GetName().Version, configured);
+            } catch { return WorkerInfo.Repair; }
+        }
         public static bool Startup
         {
             get {
@@ -42,7 +82,7 @@ namespace SpotifyHostsTray
                 }
             }
             set {
-                string worker=InstalledWorkerPath;
+                string worker=value ? InstalledWorkerPath : "";
                 if (value && worker.Length==0) throw new InvalidOperationException("Сначала установите помощника на вкладке «Настройки».");
                 using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
                     if (value) key.SetValue("SpotifyHostsTray", "\"" + worker + "\" --background");
@@ -60,12 +100,16 @@ namespace SpotifyHostsTray
                 if (process.ExitCode != 0) throw new IOException("Не удалось установить помощника. Войдите в Windows под учётной записью администратора и подтвердите установку.");
             }
         }
-        public static int InstallElevated(string expectedSid)
+        internal static bool StartupAfterInstall(bool fromSetup, bool wasInstalled, bool previousStartup)
+        {
+            // Only an in-place application update preserves a manual opt-out.
+            return !fromSetup || !wasInstalled || previousStartup;
+        }
+        public static int InstallElevated(string expectedSid, bool fromSetup = false)
         {
             try {
                 if (!IsAdmin || Paths.Sid != expectedSid) throw new UnauthorizedAccessException("Запустите установку с правами администратора из той же учётной записи Windows.");
-                bool wasInstalled=Installed;
-                bool previousStartup=Startup;
+                bool enableStartup = StartupAfterInstall(fromSetup, Installed, Startup);
                 string folder = Path.GetDirectoryName(Paths.InstalledExe);
                 if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Папка установки оказалась ссылкой. Установка остановлена.");
@@ -109,16 +153,12 @@ namespace SpotifyHostsTray
                 action.Path = Paths.InstalledExe; action.Arguments = "--worker";
                 action.WorkingDirectory = folder;
                 scheduler.GetFolder("\\").RegisterTaskDefinition(Paths.WorkerTask, definition, 6, Paths.Sid, null, 3, null);
-                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                dynamic shortcut = shell.CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Spotify Hosts.lnk"));
-                shortcut.TargetPath = Paths.InstalledExe;
-                shortcut.Arguments = "--settings";
-                shortcut.WorkingDirectory = folder;
-                shortcut.Description = "Открыть Spotify Hosts";
-                shortcut.Save();
-                Startup = !wasInstalled || previousStartup;
+                TaskbarIdentity.SaveShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                    "Spotify Hosts.lnk"), Paths.InstalledExe);
                 InstallLayout.RemoveLegacyFiles(folder);
-                Log.Write("Помощник установлен в Program Files. Настройки автозапуска сохранены.");
+                if (enableStartup) Startup = true;
+                Log.Write(enableStartup ? "Помощник установлен. Автозапуск включён." :
+                    "Помощник обновлён. Автозапуск остался выключенным.");
                 return 0;
             } catch (Exception e) { Log.Write("Ошибка установки помощника. " + e); MessageBox.Show(e.Message, "Установка Spotify Hosts"); return 1; }
         }
@@ -163,7 +203,7 @@ namespace SpotifyHostsTray
                 if (request.Action == "apply" && request.Routes != null && request.Routes.Keys.Any(x => !Domains.Contains(x))) {
                     var saved = Json.Read<Settings>(Paths.UserFile("settings.json"));
                     saved.Validate();
-                    selectedCustom = saved.CustomDomains.Intersect(saved.SelectedDomains).ToArray();
+                    selectedCustom = saved.CustomDomains.Concat(saved.RegionalDomains).Intersect(saved.SelectedDomains).ToArray();
                 }
                 ProtectData();
                 string message = HostWriter.Commit(Paths.Hosts, Path.Combine(Paths.ProtectedData, "backups"), request, selectedCustom);
@@ -180,11 +220,11 @@ namespace SpotifyHostsTray
         public static async Task<string> ChangeHosts(string action, string ip, string[] domains, System.Collections.Generic.Dictionary<string,string> routes = null)
         {
             string worker=InstalledWorkerPath;
-            if (worker.Length==0) throw new InvalidOperationException("Откройте «Настройки» и нажмите «Установить помощника и включить автозапуск». Подтвердите запрос Windows.");
+            if (worker.Length==0) throw new InvalidOperationException("Установите помощника на вкладке «Настройки» и подтвердите запрос Windows.");
             if (routes != null) {
                 var version = new Version(FileVersionInfo.GetVersionInfo(worker).FileVersion);
                 if (version < new Version(1,5,0,0) && routes.Keys.Any(x => !Domains.Contains(x)))
-                    throw new InvalidOperationException("Чтобы использовать свои домены, откройте «Настройки» и нажмите «Обновить помощника». Нужна версия 1.5.0 или новее.");
+                    throw new InvalidOperationException("Для своих доменов нужен помощник версии 1.5.0 или новее. Обновите его на вкладке «Настройки».");
                 if (version < new Version(1,2,0,0)) throw new InvalidOperationException("Чтобы использовать разные IP для доменов Spotify, обновите помощника в настройках. Нужна версия 1.2 или новее.");
             }
             var request = new WorkerRequest { Id = Guid.NewGuid().ToString("D"), Action = action, Ip = ip, Domains = routes == null ? domains : null,
@@ -206,26 +246,40 @@ namespace SpotifyHostsTray
         }
         public static async Task Uninstall()
         {
+            int code;
             if (!IsAdmin) {
                 using (var process = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--uninstall " + Paths.Sid) {
                     UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) {
                     await Task.Run(() => process.WaitForExit());
-                    if (process.ExitCode != 0) throw new IOException("Не удалось отключить помощника. Повторите попытку с правами администратора.");
+                    code = process.ExitCode;
                 }
-                return;
-            }
-            if (UninstallElevated() != 0) throw new IOException("Не удалось отключить помощника. Повторите попытку с правами администратора.");
+            } else code = UninstallElevated();
+            if (code == 2) throw new IOException("Не удалось удалить задание помощника. Автозапуск не изменён. Подробности в журнале.");
+            if (code == 3) throw new IOException("Помощник отключён. Не удалось выключить автозапуск. Повторите отключение.");
+            if (code != 0) throw new IOException("Не удалось отключить помощника. Подтвердите запрос Windows в своей учётной записи.");
         }
-        public static int UninstallElevated()
+        internal static void RemoveWorkerTask(object folder)
+        {
+            if (FindWorker(folder) == null) return;
+            try { ((dynamic)folder).DeleteTask(Paths.WorkerTask, 0); }
+            catch (Exception error) {
+                if (error.HResult != TaskNotFound) throw;
+            }
+            if (FindWorker(folder) != null) throw new IOException("Задание помощника осталось в планировщике Windows.");
+        }
+        public static int UninstallElevated(bool removeShortcut = false)
         {
             if (!IsAdmin) return 1;
-            Startup = false;
-            dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
-            scheduler.Connect();
-            try { scheduler.GetFolder("\\").DeleteTask(Paths.WorkerTask, 0); } catch { }
-            string shortcutPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Spotify Hosts.lnk");
-            if (File.Exists(shortcutPath)) File.Delete(shortcutPath);
-            // Keep executable and backups: no self-deleting script, no loss of rollback data.
+            try { RemoveWorkerTask(TaskFolder()); }
+            catch (Exception e) { Log.Write("Не удалось удалить задание помощника. " + e); return 2; }
+            try { Startup = false; }
+            catch (Exception e) { Log.Write("Не удалось выключить автозапуск. " + e); return 3; }
+            if (removeShortcut) {
+                try {
+                    File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Spotify Hosts.lnk"));
+                } catch (Exception e) { Log.Write("Не удалось удалить ярлык из меню «Пуск». " + e.Message); return 4; }
+            }
+            Log.Write("Помощник и автозапуск отключены.");
             return 0;
         }
     }

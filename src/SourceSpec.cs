@@ -19,7 +19,7 @@ namespace SpotifyHostsTray
         {
             Name=(Name??"").Trim(); Address=(Address??"").Trim();
             if (String.IsNullOrEmpty(Id)) Id=Guid.NewGuid().ToString("N");
-            if (Id.Length>64 || Id.Any(x=>!Char.IsLetterOrDigit(x) && x!='-')) throw new InvalidDataException("Проверьте идентификатор источника. Допустимы буквы, цифры, дефис и знак подчёркивания.");
+            if (Id.Length>64 || Id.Any(x=>!Char.IsLetterOrDigit(x) && x!='-')) throw new InvalidDataException("Идентификатор источника может содержать до 64 символов. Используйте буквы, цифры и дефис.");
             if (Name.Length==0 || Name.Length>80) throw new InvalidDataException("Введите название источника длиной от 1 до 80 символов.");
             if (!SourceCatalog.Kinds.Contains(Kind)) throw new InvalidDataException("Выберите тип источника.");
             if (Kind=="dns") {
@@ -36,7 +36,7 @@ namespace SpotifyHostsTray
     static class SourceCatalog
     {
         public static readonly string[] Kinds = { "hosts","smart","dns","cdn" };
-        public static readonly string[] Labels = { "Список hosts (HTTPS)","Smart DNS (DoH)","DNS-имя пула","DNS для обложек" };
+        public static readonly string[] Labels = { "Список hosts (HTTPS)","Smart DNS (DoH)","DNS-имя пула","Обычный DNS" };
         public static readonly ConcurrentDictionary<string,string> Status = new ConcurrentDictionary<string,string>();
         static SourceSpec Make(string id,string name,string kind,string address)
         {

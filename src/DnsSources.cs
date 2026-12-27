@@ -23,9 +23,9 @@ namespace SpotifyHostsTray
         [DataMember] public int type;
         [DataMember] public string data;
     }
-    static class DnsSources
+    static class HttpsData
     {
-        static async Task<byte[]> Get(string uri, string accept, int timeout, CancellationToken token)
+        internal static async Task<byte[]> Get(string uri, string accept, int timeout, CancellationToken token, int limit = 65536)
         {
             var request = (HttpWebRequest)WebRequest.Create(uri);
             request.AllowAutoRedirect = false; request.Proxy = null; request.Accept = accept;
@@ -39,24 +39,27 @@ namespace SpotifyHostsTray
                     using (var memory = new MemoryStream()) {
                         if (response.StatusCode != HttpStatusCode.OK) throw new IOException("HTTP " + (int)response.StatusCode);
                         var buffer = new byte[4096];
-                        while (memory.Length <= 65536) {
+                        while (memory.Length <= limit) {
                             var read = stream.ReadAsync(buffer, 0, buffer.Length, token);
                             await Probe.Deadline(read, timeout, token).ConfigureAwait(false);
                             if (read.Result == 0) return memory.ToArray();
                             memory.Write(buffer, 0, read.Result);
                         }
-                        throw new IOException("Размер ответа DNS превышает 64 КБ.");
+                        throw new IOException("Размер ответа сервера превышает " + (limit / 1024) + " КБ.");
                     }
                 } catch { request.Abort(); token.ThrowIfCancellationRequested(); throw; }
             }
         }
+    }
+    static class DnsSources
+    {
         public static async Task<Dictionary<string,string>> Direct(string domain, int timeout, CancellationToken token, Settings settings = null)
         {
             var output = new Dictionary<string,string>();
             await Task.WhenAll(SourceCatalog.Active(settings,"cdn").Select(async source => {
                 try {
                     string url=source.Address+(source.Address.Contains("?")?"&":"?")+"name="+Uri.EscapeDataString(domain)+"&type=A";
-                    byte[] data = await Get(url, "application/dns-json", timeout, token).ConfigureAwait(false);
+                    byte[] data = await HttpsData.Get(url, "application/dns-json", timeout, token).ConfigureAwait(false);
                     using (var memory = new MemoryStream(data)) {
                         var message = (DnsJson)new DataContractJsonSerializer(typeof(DnsJson)).ReadObject(memory);
                         if (message.Status != 0 || message.Answer == null) { SourceCatalog.Status[source.Id]="Нет адресов"; return; }
@@ -77,7 +80,7 @@ namespace SpotifyHostsTray
                 try {
                     byte[] query = DnsWire.Query(domain);
                     string encoded = Convert.ToBase64String(query).TrimEnd('=').Replace('+','-').Replace('/','_');
-                    var data = await Get(source.Address + (source.Address.Contains("?")?"&":"?")+"dns=" + encoded, "application/dns-message", timeout, token).ConfigureAwait(false);
+                    var data = await HttpsData.Get(source.Address + (source.Address.Contains("?")?"&":"?")+"dns=" + encoded, "application/dns-message", timeout, token).ConfigureAwait(false);
                     string[] ips = DnsWire.Answers(data, query, domain);
                     SourceCatalog.Status[source.Id]=UiText.Addresses(ips.Length);
                     lock (output) foreach (string ip in ips) output[ip] = name + " · Smart DNS";

@@ -80,10 +80,12 @@ namespace SpotifyHostsTray
             return !String.IsNullOrEmpty(name) && name.Length <= 253 && name.All(c => c < 128) &&
                 !Contains(name) && SpotifyName.IsMatch(name.ToLowerInvariant());
         }
-        public static string[] ValidateCustom(IEnumerable<string> names)
+        public static string[] ValidateCustom(IEnumerable<string> names, bool includeRegions = false)
         {
             var items = (names ?? Enumerable.Empty<string>()).ToArray();
-            if (items.Length > MaxCustom) throw new InvalidDataException("Можно добавить до 32 своих доменов.");
+            if (items.Length > MaxCustom && (!includeRegions || items.Length > MaxCustom + SpotifyRegions.MaxNames ||
+                items.Count(x => !SpotifyRegions.IsRegional(x)) > MaxCustom))
+                throw new InvalidDataException("Можно добавить до 32 своих доменов.");
             foreach (string name in items)
                 if (!IsCustomName(name)) throw new InvalidDataException(UiText.InvalidDomain(name));
             if (items.Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Length)
@@ -91,28 +93,40 @@ namespace SpotifyHostsTray
             return items.Select(x => x.ToLowerInvariant()).ToArray();
         }
         public static bool IsCore(string domain) { return Default.Contains(domain, StringComparer.OrdinalIgnoreCase); }
-        public static string[] Recommended { get { return Default.Concat(Covers).ToArray(); } }
+        // Additional Spotify services are included in both presets. Only Default is mandatory.
+        public static readonly string[] Basic = Default.Concat(new[] {
+            "login5.spotify.com", "accounts.spotify.com", "apresolve.spotify.com", "dealer.spotify.com"
+        }).ToArray();
+        public static string[] Recommended { get { return Basic.Concat(Covers).ToArray(); } }
     }
 
     [DataContract]
     public class Settings
     {
+        const int DefaultAttempts = 1;
         [DataMember] public bool Enabled = true;
+        [DataMember(EmitDefaultValue=false)] internal bool PausedByHelper;
         [DataMember] public bool AutoApply = true;
         [DataMember] public bool NotifyFailures = true;
-        [DataMember] public int Schema = 5;
+        [DataMember] public int Schema = 6;
         [DataMember] public bool PublishedLists = true;
         [DataMember] public bool SmartDns = true;
         [DataMember] public bool DirectCovers = true;
+        [DataMember] public bool DirectApi;
+        [DataMember] public bool AlternativeIps;
+        [DataMember] public bool CheckUpdates = true;
+        [DataMember] public string LastSource = "";
+        [DataMember] public string LastSourceIp = "";
         [DataMember] public Dictionary<string,string> LastCoverIps = new Dictionary<string,string>();
         [DataMember] public List<SourceSpec> SourceEntries = SourceCatalog.Defaults();
         [DataMember] public int IntervalMinutes = 180;
-        [DataMember] public int AutoAttempts = 2;
+        [DataMember] public int AutoAttempts = DefaultAttempts;
         [DataMember] public int TimeoutSeconds = 7;
         [DataMember] public int LogDays = 7;
         [DataMember] public int OverviewTop = 620;
         [DataMember] public int OverviewBottom = 220;
         [DataMember] public string[] CustomDomains = new string[0];
+        [DataMember] public string[] RegionalDomains = new string[0];
         [DataMember] public string[] SelectedDomains = Domains.Recommended;
         [DataMember] public string[] Sources = { "eu.geohide.ru", "us.geohide.ru", "geohide.ru" };
         // Candidates, not trusted or permanently working servers; all are checked before use.
@@ -121,8 +135,10 @@ namespace SpotifyHostsTray
         [DataMember] public string LastCheck = "";
         [OnDeserializing] void SetMissingDefaults(StreamingContext context)
         {
-            AutoAttempts = 2; LogDays = 7; OverviewTop = 620; OverviewBottom = 220;
+            AutoAttempts = DefaultAttempts; LogDays = 7; OverviewTop = 620; OverviewBottom = 220;
+            CheckUpdates = true;
             CustomDomains = new string[0];
+            RegionalDomains = new string[0];
         }
         public void Validate()
         {
@@ -147,7 +163,14 @@ namespace SpotifyHostsTray
                 });
                 if (Schema < 4) Schema = 4;
             }
-            if(Schema<5) { AutoAttempts=2; Schema=5; }
+            if(Schema<5) { AutoAttempts=DefaultAttempts; Schema=5; }
+            if (Enabled) PausedByHelper = false;
+            if (Schema < 6) {
+                var previous = new HashSet<string>(SelectedDomains ?? Domains.Default, StringComparer.OrdinalIgnoreCase);
+                if (previous.SetEquals(Domains.Default)) SelectedDomains = Domains.Basic.ToArray();
+                else if (previous.SetEquals(Domains.Default.Concat(Domains.Covers))) SelectedDomains = Domains.Recommended;
+                Schema = 6;
+            }
             if(AutoAttempts<0 || AutoAttempts>100) throw new InvalidDataException("Укажите от 1 до 100 попыток или введите 0, чтобы снять ограничение.");
             if(SourceEntries.Count>32) throw new InvalidDataException("Можно добавить до 32 источников.");
             foreach(var source in SourceEntries) source.Validate();
@@ -164,8 +187,9 @@ namespace SpotifyHostsTray
             if (OverviewTop <= 0 || OverviewBottom <= 0 || OverviewTop >= 1000 || OverviewBottom >= 1000 ||
                 OverviewTop + OverviewBottom >= 1000) { OverviewTop = 620; OverviewBottom = 220; }
             CustomDomains = Domains.ValidateCustom(CustomDomains);
+            RegionalDomains = SpotifyRegions.Validated(RegionalDomains).Except(CustomDomains).ToArray();
             SelectedDomains = (SelectedDomains ?? Domains.Default).Select(x => x.ToLowerInvariant()).Distinct().ToArray();
-            if (SelectedDomains.Length == 0 || SelectedDomains.Any(x => !Domains.Contains(x) && !CustomDomains.Contains(x)))
+            if (SelectedDomains.Length == 0 || SelectedDomains.Any(x => !Domains.Contains(x) && !CustomDomains.Contains(x) && !RegionalDomains.Contains(x)))
                 throw new InvalidDataException("На вкладке «Домены и IP» отметьте хотя бы один домен из списка.");
             Sources = (Sources ?? new string[0]).Select(x => x.Trim().ToLowerInvariant()).Where(x => x.Length > 0).Distinct().ToArray();
             if (Sources.Length > 32 || Sources.Any(x => Uri.CheckHostName(x) != UriHostNameType.Dns || x.IndexOf('.') < 0))
@@ -182,13 +206,33 @@ namespace SpotifyHostsTray
             catch (Exception e) { Log.Write("Не удалось прочитать настройки. Программа использует стандартные значения. " + e.Message); return new Settings(); }
         }
         public void Save() { Validate(); Json.Write(Paths.UserFile("settings.json"), this); }
+        // Keep an explicit pause across upgrades, but undo a pause caused by
+        // disconnecting the helper, including when Setup registers it again.
+        internal bool ResumeAfterHelperInstall(bool wasMissing)
+        {
+            if (!PausedByHelper && !wasMissing) return false;
+            PausedByHelper = false;
+            Enabled = true;
+            return true;
+        }
+        internal bool SameSearchSettings(Settings other)
+        {
+            return Enabled == other.Enabled && AutoApply == other.AutoApply &&
+                IntervalMinutes == other.IntervalMinutes && AutoAttempts == other.AutoAttempts &&
+                TimeoutSeconds == other.TimeoutSeconds && DirectCovers == other.DirectCovers && DirectApi == other.DirectApi &&
+                AlternativeIps == other.AlternativeIps && new HashSet<string>(SelectedDomains).SetEquals(other.SelectedDomains) &&
+                ExtraIps.SequenceEqual(other.ExtraIps) && SourceEntries.Count == other.SourceEntries.Count &&
+                SourceEntries.Zip(other.SourceEntries, (a,b) => a.Id == b.Id && a.Enabled == b.Enabled &&
+                    a.Name == b.Name && a.Kind == b.Kind && a.Address == b.Address).All(same => same);
+        }
         public Settings Copy()
         {
-            return new Settings { Enabled = Enabled, AutoApply = AutoApply, NotifyFailures = NotifyFailures,
+            return new Settings { Enabled = Enabled, PausedByHelper = PausedByHelper, AutoApply = AutoApply, NotifyFailures = NotifyFailures,
                 Schema = Schema, PublishedLists = PublishedLists, SmartDns = SmartDns, DirectCovers = DirectCovers,
+                AlternativeIps = AlternativeIps, CheckUpdates = CheckUpdates, LastSource = LastSource, LastSourceIp = LastSourceIp,
                 LastCoverIps = new Dictionary<string,string>(LastCoverIps),
                 LogDays = LogDays, OverviewTop = OverviewTop, OverviewBottom = OverviewBottom,
-                CustomDomains = CustomDomains.ToArray(),
+                CustomDomains = CustomDomains.ToArray(), RegionalDomains = RegionalDomains.ToArray(), DirectApi = DirectApi,
                 SourceEntries=SourceEntries.Select(x=>x.Copy()).ToList(),
                 IntervalMinutes = IntervalMinutes, AutoAttempts=AutoAttempts, TimeoutSeconds = TimeoutSeconds, SelectedDomains = SelectedDomains.ToArray(),
                 Sources = Sources.ToArray(), ExtraIps = ExtraIps.ToArray(), LastIp = LastIp, LastCheck = LastCheck };
@@ -214,6 +258,11 @@ namespace SpotifyHostsTray
         public int CoverAttempts;
         public int CoverCandidates;
         public bool CheckingCovers;
+        public string CoverDetail;
+        public bool ApiPassed;
+        public bool CheckingAlternatives;
+        public string PendingStatus;
+        public Dictionary<string,string> Checks = new Dictionary<string,string>();
     }
 
     static class Probe
@@ -231,13 +280,16 @@ namespace SpotifyHostsTray
                 (b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100))) ||
                 (b[0] == 203 && b[1] == 0 && b[2] == 113));
         }
-        internal static async Task Deadline(Task task, int seconds, CancellationToken token)
+        internal static async Task Deadline(Task task, int seconds, CancellationToken token, string stage = "ответ сервера")
         {
-            var delay = Task.Delay(seconds * 1000, token);
-            if (await Task.WhenAny(task, delay).ConfigureAwait(false) != task) {
-                token.ThrowIfCancellationRequested(); throw new TimeoutException("время ожидания истекло");
+            using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token)) {
+                var delay = Task.Delay(seconds * 1000, stop.Token);
+                if (await Task.WhenAny(task, delay).ConfigureAwait(false) != task) {
+                    token.ThrowIfCancellationRequested(); throw new TimeoutException("тайм-аут (" + stage + ")");
+                }
+                stop.Cancel();
+                await task.ConfigureAwait(false);
             }
-            await task.ConfigureAwait(false);
         }
         public static Task<string> Endpoint(string ip, string domain, int timeout, CancellationToken token)
         {
@@ -248,18 +300,18 @@ namespace SpotifyHostsTray
             using (var client = new TcpClient())
             using (token.Register(() => client.Close()))
             {
-                await Deadline(client.ConnectAsync(IPAddress.Parse(ip), 443), timeout, token).ConfigureAwait(false);
+                await Deadline(client.ConnectAsync(IPAddress.Parse(ip), 443), timeout, token, "TCP").ConfigureAwait(false);
                 // Connect to the candidate IP, but use the REAL domain for SNI and certificate validation.
                 // No custom certificate acceptance callback, no hosts mutation, no user credentials.
                 using (var tls = new SslStream(client.GetStream(), false)) {
-                    await Deadline(tls.AuthenticateAsClientAsync(domain, null, SslProtocols.Tls12, true), timeout, token).ConfigureAwait(false);
+                    await Deadline(tls.AuthenticateAsClientAsync(domain, null, SslProtocols.None, true), timeout, token, "TLS").ConfigureAwait(false);
                     bool image = Domains.Covers.Contains(domain);
                     // A real public album cover, obtained from Spotify oEmbed. A root 404 cannot validate image delivery.
                     string path = image ? imagePath ?? CoverRouting.Samples[0] : domain == "api.spotify.com" ? "/v1/me" : "/";
                     byte[] request = Encoding.ASCII.GetBytes("GET " + path + " HTTP/1.1\r\nHost: " + domain +
                         "\r\nUser-Agent: " + Paths.UserAgent + "\r\nAccept: " + (image ? "image/*\r\nRange: bytes=0-4095" : "application/json,*/*") +
                         "\r\nConnection: close\r\n\r\n");
-                    await Deadline(tls.WriteAsync(request, 0, request.Length, token), timeout, token).ConfigureAwait(false);
+                    await Deadline(tls.WriteAsync(request, 0, request.Length, token), timeout, token, "отправка HTTP").ConfigureAwait(false);
                     byte[] buffer = new byte[4096];
                     var response = new StringBuilder();
                     int headerEnd = -1;
@@ -268,7 +320,7 @@ namespace SpotifyHostsTray
                     while (response.Length < 16384) {
                         if (watch.ElapsedMilliseconds >= timeout * 1000) throw new TimeoutException("сервер не ответил вовремя");
                         var read = tls.ReadAsync(buffer, 0, buffer.Length, token);
-                        await Deadline(read, Math.Max(1, timeout - (int)(watch.ElapsedMilliseconds / 1000)), token).ConfigureAwait(false);
+                        await Deadline(read, Math.Max(1, timeout - (int)(watch.ElapsedMilliseconds / 1000)), token, "ответ HTTP").ConfigureAwait(false);
                         int count = read.Result;
                         if (count == 0) break;
                         response.Append(Encoding.UTF8.GetString(buffer, 0, count));
@@ -310,36 +362,41 @@ namespace SpotifyHostsTray
             var result = new ProbeResult { Ip = ip, Source = source,
                 CoverTotal=settings.SelectedDomains.Count(x=>Domains.Covers.Contains(x)) };
             result.CoverCheckComplete=result.CoverTotal==0;
-            var codes = new List<string>();
-            var working = new List<string>();
-            var skipped = new List<string>();
+            const string api = "api.spotify.com";
+            token.ThrowIfCancellationRequested();
             try {
-                foreach (string domain in new[] { "api.spotify.com" }.Concat(settings.SelectedDomains.Where(Domains.IsCore)).Distinct()) {
-                    token.ThrowIfCancellationRequested();
-                    try { codes.Add(UiText.Passed(domain, await endpoint(ip, domain, settings.TimeoutSeconds, token).ConfigureAwait(false))); }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception e) { token.ThrowIfCancellationRequested(); throw new IOException(domain + ": " + Friendly(e), e); }
-                    if (settings.SelectedDomains.Contains(domain)) working.Add(domain);
-                }
-                // Extra/legacy names are optional: a dead login.app host must never reject a healthy Spotify route.
-                foreach (string domain in settings.SelectedDomains.Where(x => !Domains.IsCore(x) && !Domains.Covers.Contains(x))) {
-                    token.ThrowIfCancellationRequested();
-                    try {
-                        codes.Add(UiText.Passed(domain, await endpoint(ip, domain, settings.TimeoutSeconds, token).ConfigureAwait(false)));
-                        working.Add(domain);
-                    } catch (OperationCanceledException) { throw; }
-                    catch (Exception e) { token.ThrowIfCancellationRequested(); skipped.Add(domain); codes.Add(domain + " · пропущен (" + Friendly(e) + ")"); }
-                }
-                token.ThrowIfCancellationRequested();
-                if (working.Count == 0 && result.CoverTotal == 0)
-                    throw new IOException("Ни один из выбранных доменов не прошёл проверку.\r\n" + String.Join("\r\n", codes));
-                result.Good = true;
-                result.Detail = String.Join("\r\n", codes);
+                string code = await endpoint(ip, api, settings.TimeoutSeconds, token).ConfigureAwait(false);
+                result.ApiPassed = true;
+                result.Checks[api] = UiText.Passed(api, code);
+                if (settings.SelectedDomains.Contains(api)) result.Routes[api] = ip;
             } catch (OperationCanceledException) { throw; }
-            catch (Exception e) { token.ThrowIfCancellationRequested(); result.Detail = e.Message; }
-            result.WorkingDomains = working.ToArray();
-            result.Routes = working.ToDictionary(x=>x,x=>ip);
-            result.SkippedDomains = skipped.ToArray();
+            catch (Exception e) {
+                token.ThrowIfCancellationRequested();
+                result.Detail = api + " · " + Friendly(e);
+                result.Milliseconds = watch.ElapsedMilliseconds;
+                return result;
+            }
+
+            // The control API must respond on this server. Other names are independent.
+            using (var gate = new SemaphoreSlim(5)) {
+                var names = settings.SelectedDomains.Where(x => x != api && !Domains.Covers.Contains(x));
+                await Task.WhenAll(names.Select(async name => {
+                    await gate.WaitAsync(token).ConfigureAwait(false);
+                    try {
+                        string code = await endpoint(ip, name, settings.TimeoutSeconds, token).ConfigureAwait(false);
+                        lock (result.Checks) {
+                            result.Checks[name] = UiText.Passed(name, code);
+                            result.Routes[name] = ip;
+                        }
+                    } catch (OperationCanceledException) { throw; }
+                    catch (Exception e) {
+                        token.ThrowIfCancellationRequested();
+                        lock (result.Checks) result.Checks[name] = name + " · пропущен (" + Friendly(e) + ")";
+                    } finally { gate.Release(); }
+                })).ConfigureAwait(false);
+            }
+            token.ThrowIfCancellationRequested();
+            DomainRouting.Summarize(result, settings);
             result.Milliseconds = watch.ElapsedMilliseconds;
             return result;
         }
@@ -360,19 +417,18 @@ namespace SpotifyHostsTray
         public static async Task<List<ProbeResult>> Discover(Settings settings, Action<ProbeResult> progress, CancellationToken token, bool manual=true)
         {
             var candidates = new Dictionary<string, string>();
-            if (IsPublicV4(settings.LastIp)) candidates[settings.LastIp] = "Текущий";
             foreach (var ip in settings.ExtraIps) if (!candidates.ContainsKey(ip)) candidates[ip] = "Добавлен вручную";
             if (settings.PublishedLists) {
                 foreach (var entry in await Catalog.Fetch(settings.TimeoutSeconds, token, settings).ConfigureAwait(false)) {
-                    if (entry.Key != settings.LastIp) candidates[entry.Key] = entry.Value;
+                    candidates[entry.Key] = entry.Value;
                 }
             }
-            if (settings.SmartDns) {
-                var smartTask = DnsSources.Smart("api.spotify.com", Math.Min(5,settings.TimeoutSeconds), token,settings);
+            if (settings.SmartDns || settings.DirectApi) {
+                var smartTask = settings.SmartDns ? DnsSources.Smart("api.spotify.com", Math.Min(5,settings.TimeoutSeconds), token,settings)
+                    : Task.FromResult(new Dictionary<string,string>());
                 var directTask = DnsSources.Direct("api.spotify.com",Math.Min(5,settings.TimeoutSeconds),token,settings);
                 await Task.WhenAll(smartTask,directTask).ConfigureAwait(false);
-                foreach (var entry in smartTask.Result)
-                    if (directTask.Result.Count>0 && !directTask.Result.ContainsKey(entry.Key) && !candidates.ContainsKey(entry.Key)) candidates[entry.Key] = entry.Value;
+                DomainRouting.AddDnsCandidates(candidates, smartTask.Result, directTask.Result, settings.DirectApi);
             }
             foreach (var source in SourceCatalog.Active(settings,"dns")) {
                 token.ThrowIfCancellationRequested();
@@ -385,22 +441,18 @@ namespace SpotifyHostsTray
                 } catch (OperationCanceledException) { throw; }
                 catch (Exception e) { SourceCatalog.Status[source.Id]="Ошибка DNS"; Log.Write("DNS " + source.Name + ": " + e.Message); }
             }
+            DomainRouting.IncludeLast(candidates,settings);
             if (candidates.Count == 0) throw new IOException("Нет IP для проверки. Проверьте подключение к интернету и включите нужные источники на вкладке «Источники».");
             var results = await ScanCandidates(settings, candidates, Endpoint, progress, token).ConfigureAwait(false);
-            var imageCache=new Dictionary<string,Task<string>>();
-            Func<string,string,int,CancellationToken,string,Task<string>> coverEndpoint=Probe.EndpointAt;
-            if(manual) coverEndpoint=(ip,domain,timeout,ct,path)=>{
-                string key=domain+"|"+ip+"|"+path;
-                lock(imageCache) {
-                    Task<string> cached;
-                    if(imageCache.TryGetValue(key,out cached)) return cached;
-                    var check=EndpointAt(ip,domain,timeout,ct,path);
-                    imageCache.Add(key,check); return check;
-                }
-            };
+            // Every API row uses the same cover domains and fallback pool. A full pass
+            // tests each address once; never share its verdict with a later scan.
+            ProbeResult checkedCovers = null;
             await CompleteCandidates(results,settings,manual,async result=>{
                 result.SearchFinished=false; result.CheckingCovers=true; progress(result);
-                await CoverRouting.Complete(result,settings,candidates.Keys.ToArray(),token,progress,manual,coverEndpoint).ConfigureAwait(false);
+                if (checkedCovers == null) {
+                    await CoverRouting.Complete(result,settings,candidates.Keys.ToArray(),token,progress,manual).ConfigureAwait(false);
+                    checkedCovers = result;
+                } else CoverRouting.Reuse(checkedCovers, result);
                 result.CheckingCovers=false; result.SearchFinished=true; progress(result);
             },token).ConfigureAwait(false);
             return results;
@@ -419,7 +471,7 @@ namespace SpotifyHostsTray
             Func<string, string, int, CancellationToken, Task<string>> endpoint, Action<ProbeResult> progress, CancellationToken token)
         {
             var results = new List<ProbeResult>();
-            var selected=candidates.ToArray();
+            var selected=candidates.OrderByDescending(x=>x.Key==settings.LastIp).ToArray();
             int checkedCount=0;
             using (var gate = new SemaphoreSlim(3)) {
                 var jobs = selected.Select(async entry => {
@@ -434,10 +486,12 @@ namespace SpotifyHostsTray
                 await Task.WhenAll(jobs).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
             }
+            if (settings.AlternativeIps)
+                await DomainRouting.Recover(results, settings, candidates, endpoint, progress, token).ConfigureAwait(false);
             foreach(var result in results) { result.ScanChecked=selected.Length; result.SearchFinished=true; }
             return results;
         }
-        static string Friendly(Exception e)
+        internal static string Friendly(Exception e)
         {
             if (e is TimeoutException) return e.Message;
             if (e is AuthenticationException) return "не удалось установить защищённое соединение (TLS)";
@@ -515,7 +569,7 @@ namespace SpotifyHostsTray
         }
         public static string Apply(string text, IDictionary<string,string> routes, IEnumerable<string> selectedCustom = null)
         {
-            var permitted = new HashSet<string>(Domains.ValidateCustom(selectedCustom), StringComparer.OrdinalIgnoreCase);
+            var permitted = new HashSet<string>(Domains.ValidateCustom(selectedCustom, true), StringComparer.OrdinalIgnoreCase);
             if (routes == null || routes.Count == 0 || routes.Count > Domains.Allowed.Length + permitted.Count ||
                 routes.Any(x=>!(Domains.Contains(x.Key) || (permitted.Contains(x.Key) && Domains.IsCustomName(x.Key))) || !Probe.IsPublicV4(x.Value)) ||
                 routes.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=routes.Count)

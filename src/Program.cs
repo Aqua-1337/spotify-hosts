@@ -38,11 +38,11 @@ namespace SpotifyHostsTray
             if (args.Length > 0 && args[0] == "--install") return Integration.InstallElevated(args.Length > 1 ? args[1] : "");
             if (args.Length > 0 && args[0] == "--install-current-user") {
                 if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
-                return Integration.InstallElevated(Paths.Sid);
+                return Integration.InstallElevated(Paths.Sid, fromSetup: true);
             }
             if (args.Length > 0 && args[0] == "--uninstall-current-user") {
                 if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
-                return Integration.UninstallElevated();
+                return Integration.UninstallElevated(true);
             }
             if(args.Length>0 && args[0]=="--cleanup-legacy-uninstaller") {
                 if(!Integration.IsAdmin || !InstanceControl.InteractiveUser || !InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe)) return 1;
@@ -103,6 +103,8 @@ namespace SpotifyHostsTray
             ExitEvent = new EventWaitHandle(false,EventResetMode.AutoReset,InstanceControl.ExitEventName+(Preview?"-preview":""));
             if (!isNew) { ShowEvent.Set(); instance.Dispose(); ShowEvent.Dispose(); ExitEvent.Dispose(); return 0; }
             try {
+                if (!Preview && InstallLayout.SamePath(Application.ExecutablePath,Paths.InstalledExe))
+                    TaskbarIdentity.IdentifyProcess();
                 Application.ThreadException += (s, e) => { Log.Write(e.Exception.ToString()); MessageBox.Show(e.Exception.Message, "Spotify Hosts"); };
                 Application.Run(new TrayContext(args.Contains("--settings") || Preview ||
                     (!args.Contains("--background") && !Integration.Installed)));

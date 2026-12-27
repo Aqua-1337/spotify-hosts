@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -26,18 +27,29 @@ namespace SpotifyHostsTray
             result.CoverAttempts=0; result.CoverCandidates=0;
             await Task.WhenAll(covers.Select(async domain => {
                 var attempted=new HashSet<string>();
+                var failures = new List<string>();
                 var candidates=settings.DirectCovers ?
                     await DnsSources.Direct(domain,Math.Min(5,settings.TimeoutSeconds),token,settings).ConfigureAwait(false) :
                     new Dictionary<string,string>();
                 string previous;
                 if(settings.DirectCovers && settings.LastCoverIps.TryGetValue(domain,out previous) && !candidates.ContainsKey(previous))
                     candidates[previous]="IP из прошлой проверки";
+                if (settings.DirectCovers) {
+                    try {
+                        var lookup = Dns.GetHostAddressesAsync(domain);
+                        await Probe.Deadline(lookup, Math.Min(4,settings.TimeoutSeconds), token, "DNS").ConfigureAwait(false);
+                        foreach (var address in lookup.Result.Select(x=>x.ToString()).Where(Probe.IsPublicV4))
+                            if (!candidates.ContainsKey(address)) candidates[address]="Адрес из Windows";
+                    } catch (OperationCanceledException) { throw; }
+                    catch (Exception e) { token.ThrowIfCancellationRequested(); Log.Write(domain + " · DNS Windows · " + Probe.Friendly(e)); }
+                }
                 if(!candidates.ContainsKey(result.Ip)) candidates[result.Ip]="Сервер API";
                 Action onAttempt=()=>{Interlocked.Increment(ref result.CoverAttempts); if(progress!=null) progress(result);};
                 Func<Dictionary<string,string>,Task<string>> stage=async input=>{
                     var fresh=input.Where(x=>attempted.Add(x.Key)).ToDictionary(x=>x.Key,x=>x.Value);
                     Interlocked.Add(ref result.CoverCandidates,fresh.Count);
-                    return await Find(domain,fresh,settings,endpoint,token,onAttempt,exhaustive).ConfigureAwait(false);
+                    return await Find(domain,fresh,settings,endpoint,token,onAttempt,exhaustive,
+                        reason => { lock (failures) failures.Add(reason); }).ConfigureAwait(false);
                 };
                 string chosen=await stage(candidates).ConfigureAwait(false);
                 string source=chosen==null?"":candidates[chosen];
@@ -58,7 +70,8 @@ namespace SpotifyHostsTray
                         detail.Add(message); Log.Write(message);
                     } else {
                         skipped.Add(domain);
-                        detail.Add(domain+" · обложки не загрузились ("+UiText.Addresses(attempted.Count)+")");
+                        string message = FailureSummary(domain, attempted.Count, failures);
+                        detail.Add(message); Log.Write(message);
                     }
                 }
                 if(progress!=null) progress(result);
@@ -66,13 +79,35 @@ namespace SpotifyHostsTray
             result.WorkingDomains=result.Routes.Keys.ToArray();
             result.SkippedDomains=skipped.Distinct().ToArray();
             result.CoverCheckComplete=true;
-            if (result.CoverTotal > 0)
-                result.Detail += "\r\nОбложки " + result.CoverGood + "/" + result.CoverTotal + "\r\n" + String.Join("\r\n", detail);
+            if (result.CoverTotal > 0) {
+                result.CoverDetail = "Обложки " + result.CoverGood + "/" + result.CoverTotal + "\r\n" + String.Join("\r\n", detail);
+                result.Detail += "\r\n" + result.CoverDetail;
+            }
             result.Milliseconds+=watch.ElapsedMilliseconds;
+        }
+        internal static string FailureSummary(string domain, int count, List<string> failures)
+        {
+            string reason = failures.Count == 0 ? "не удалось загрузить обложки" :
+                string.Join(", ", failures.GroupBy(x => x).OrderByDescending(g => g.Count()).Take(3)
+                .Select(g => g.Key + " на " + g.Count() + " IP"));
+            return domain + " · " + reason + " (всего " + UiText.Addresses(count) + ")";
+        }
+
+        internal static void Reuse(ProbeResult source, ProbeResult target)
+        {
+            foreach (var pair in source.Routes.Where(x => Domains.Covers.Contains(x.Key)))
+                target.Routes[pair.Key] = pair.Value;
+            target.WorkingDomains = target.Routes.Keys.ToArray();
+            target.SkippedDomains = target.SkippedDomains.Where(x => !Domains.Covers.Contains(x))
+                .Concat(source.SkippedDomains.Where(x => Domains.Covers.Contains(x))).ToArray();
+            target.CoverTotal = source.CoverTotal; target.CoverGood = source.CoverGood;
+            target.CoverCheckComplete = source.CoverCheckComplete;
+            target.CoverDetail = source.CoverDetail;
+            if (source.CoverTotal > 0) target.Detail += "\r\n" + source.CoverDetail;
         }
         internal static async Task<string> Find(string domain, Dictionary<string,string> candidates, Settings settings,
             Func<string,string,int,CancellationToken,string,Task<string>> endpoint, CancellationToken token,
-            Action onAttempt=null, bool exhaustive=false)
+            Action onAttempt=null, bool exhaustive=false, Action<string> onFailure=null)
         {
             string winner=null; object winnerLock=new object();
             using(var gate=new SemaphoreSlim(3))
@@ -88,7 +123,11 @@ namespace SpotifyHostsTray
                     } catch(OperationCanceledException) { token.ThrowIfCancellationRequested(); }
                     catch(Exception e) {
                         token.ThrowIfCancellationRequested();
-                        if(!found.IsCancellationRequested) Log.Write("CDN "+domain+" "+candidate.Key+": "+e.GetBaseException().Message);
+                        if (!found.IsCancellationRequested) {
+                            string reason = Probe.Friendly(e);
+                            if (onFailure != null) onFailure(reason);
+                            Log.Write("CDN "+domain+" "+candidate.Key+" · "+reason);
+                        }
                     } finally {
                         if(entered) { gate.Release(); if(onAttempt!=null) onAttempt(); }
                     }
