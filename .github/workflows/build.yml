@@ -69,6 +69,17 @@ jobs:
             if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
           }
           if ($existingRelease) {
+            if ($env:GITHUB_REF -eq 'refs/heads/main' -and $expectedTag -eq 'v1.6.0' -and $existingRelease.id -eq 499855186) {
+              $original = [IO.File]::ReadAllText((Join-Path $PWD 'RELEASE_NOTES.md')).Replace([string][char]13, '').TrimEnd()
+              $current = $existingRelease.body.Replace([string][char]13, '').TrimEnd()
+              $heading = "## Изменения" + [char]10 + [char]10
+              if ($current -ceq $original -and $current.StartsWith('### ')) {
+                $body = @{ body = $heading + $existingRelease.body } | ConvertTo-Json -Compress
+                $uri = $env:GITHUB_API_URL + '/repos/' + $env:GH_REPO + '/releases/499855186'
+                $updated = Invoke-RestMethod -Method Patch -Uri $uri -Headers @{ Authorization=('Bearer ' + $env:GH_TOKEN) } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+                if ($updated.body.Replace([string][char]13, '').TrimEnd() -cne ($heading + $original)) { throw 'Unexpected release notes.' }
+              } elseif ($current -cne ($heading + $original)) { throw 'The release description has changed.' }
+            }
             Write-Output ('Release ' + $expectedTag + ' already exists; keeping its files.')
             exit 0
           }
