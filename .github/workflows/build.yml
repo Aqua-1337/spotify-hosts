@@ -48,7 +48,7 @@ jobs:
           name: SpotifyHosts
           path: dist
       - name: Опубликовать релиз с установщиком
-        shell: powershell
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -73,8 +73,9 @@ jobs:
               $original = [IO.File]::ReadAllText((Join-Path $PWD 'RELEASE_NOTES.md')).Replace([string][char]13, '').TrimEnd()
               $current = $existingRelease.body.Replace([string][char]13, '').TrimEnd()
               $heading = "## Изменения" + [char]10 + [char]10
-              if ($current -ceq $original -and $current.StartsWith('### ')) {
-                $body = @{ body = $heading + $existingRelease.body } | ConvertTo-Json -Compress
+              $legacy = [Text.Encoding]::GetEncoding(1252).GetString([Text.Encoding]::UTF8.GetBytes($heading))
+              if ($current -ceq ($legacy + $original)) {
+                $body = @{ body = $heading + $original } | ConvertTo-Json -Compress
                 $uri = $env:GITHUB_API_URL + '/repos/' + $env:GH_REPO + '/releases/499855186'
                 $updated = Invoke-RestMethod -Method Patch -Uri $uri -Headers @{ Authorization=('Bearer ' + $env:GH_TOKEN) } -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
                 if ($updated.body.Replace([string][char]13, '').TrimEnd() -cne ($heading + $original)) { throw 'Unexpected release notes.' }
