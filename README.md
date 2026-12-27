@@ -20,7 +20,7 @@
 У программы нет цифровой подписи. Если хотите проверить исходники и собрать её самостоятельно,
 [инструкция есть ниже](#как-собрать-самому).
 
-![Вкладка «Обзор» в Spotify Hosts 1.6.0. Текущий сервер и результаты проверки обложек](https://raw.githubusercontent.com/Aqua-1337/spotify-hosts/main/docs/images/overview.png)
+![Вкладка «Обзор» в Spotify Hosts. Текущий сервер и результаты проверки обложек](https://raw.githubusercontent.com/Aqua-1337/spotify-hosts/main/docs/images/overview.png)
 
 ## Как читать результаты
 
@@ -200,7 +200,7 @@ Spotify Hosts проверяет доступность серверов. По �
 .\build-setup.ps1 -DownloadCompiler
 ~~~
 
-Для версии 1.6.0 установщик появится в `dist\1.6.0\SpotifyHosts-1.6.0-Setup.exe`.
+Для версии 1.6.1 установщик появится в `dist\1.6.1\SpotifyHosts-1.6.1-Setup.exe`.
 
 ## О проекте
 

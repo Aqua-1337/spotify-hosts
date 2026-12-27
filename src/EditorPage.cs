@@ -9,7 +9,7 @@ namespace SpotifyHostsTray
     {
         readonly Control body;
         readonly Panel viewport;
-        readonly VScrollBar bar;
+        readonly ScrollTrack bar;
         readonly WheelMotion motion;
         readonly FlowLayoutPanel footer;
         readonly Control[] actions;
@@ -68,14 +68,15 @@ namespace SpotifyHostsTray
             footer.SizeChanged += (s,e) => fitActions();
             footer.FontChanged += (s,e) => fitActions();
             DpiChangedAfterParent += (s,e) => fitActions();
-            bar = new VScrollBar { Dock = DockStyle.Right, TabStop = false, SmallChange = Font.Height };
             motion = new WheelMotion(this, ScrollTo);
-            bar.Scroll += (s,e) => motion.Stop();
-            bar.ValueChanged += (s,e) => body.Top = -bar.Value;
+            bar = new ScrollTrack(this,motion.Stop,ScrollTo) {
+                Dock = DockStyle.Right, Width = SystemInformation.VerticalScrollBarWidth
+            };
             Controls.Add(viewport);
             Controls.Add(footer);
             Controls.Add(bar);
             viewport.SizeChanged += (s,e) => Arrange();
+            DpiChangedAfterParent += (s,e) => Arrange();
             body.Layout += (s,e) => Arrange();
             body.MouseWheel += (s,e) => ScrollWheel(e);
             foreach (Control child in body.Controls)
@@ -108,7 +109,7 @@ namespace SpotifyHostsTray
         internal int Limit { get { return Math.Max(0,body.Height-viewport.ClientSize.Height); } }
         internal void ScrollTo(int y)
         {
-            bar.Value = Math.Max(0,Math.Min(Limit,y));
+            bar.SetRange(y,Limit,viewport.ClientSize.Height);
             body.Top = -bar.Value;
         }
         internal void Reveal(Control child)
@@ -130,15 +131,13 @@ namespace SpotifyHostsTray
             if (arranging || viewport.Width < 1 || viewport.Height < 1) return;
             arranging = true;
             try {
+                bar.Width = SystemInformation.VerticalScrollBarWidth;
                 int width = viewport.ClientSize.Width;
                 SizeBody(width);
                 bar.Visible = Limit > 0;
                 // Showing or hiding the scrollbar can change the space for wrapped captions.
                 if (width != viewport.ClientSize.Width) SizeBody(viewport.ClientSize.Width);
-                if (bar.Maximum != body.Height-1) bar.Maximum = body.Height-1;
-                if (bar.LargeChange != viewport.Height) bar.LargeChange = viewport.Height;
-                if (bar.SmallChange != Font.Height) bar.SmallChange = Font.Height;
-                if (bar.Value > Limit || body.Top != -bar.Value) ScrollTo(bar.Value);
+                ScrollTo(bar.Value);
             } finally { arranging = false; }
         }
         void SizeBody(int available)

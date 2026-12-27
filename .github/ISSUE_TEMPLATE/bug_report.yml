@@ -5,7 +5,7 @@ body:
     id: version
     attributes:
       label: Версии Spotify Hosts и Windows
-      placeholder: Например, 1.6.0 и Windows 11
+      placeholder: Например, 1.6.1 и Windows 11
     validations:
       required: true
   - type: textarea

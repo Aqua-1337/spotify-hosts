@@ -14,6 +14,9 @@ namespace SpotifyHostsTray
         static extern IntPtr SendMessage(IntPtr window, int message, IntPtr value, IntPtr unused);
 
         readonly WheelMotion motion;
+        internal readonly ScrollTrack VerticalTrack, HorizontalTrack;
+        Panel frame;
+        bool arranging;
         int offset;
         bool moving, measuring;
         float[] wideWeights;
@@ -22,12 +25,64 @@ namespace SpotifyHostsTray
         internal ScrollGrid()
         {
             DoubleBuffered = true;
+            BorderStyle = BorderStyle.None;
             RowTemplate = new MovingRow();
             motion = new WheelMotion(this, MoveTo);
-            SizeChanged += (s,e) => Finish();
-            VisibleChanged += (s,e) => Finish();
-            RowsRemoved += (s,e) => Finish();
-            Scroll += (s,e) => { if (!moving) Finish(); };
+            // Keep native scrollbars out of the drawing path. WinForms may
+            // repaint them independently while the mouse is over a child.
+            ScrollBars = ScrollBars.None;
+            VerticalTrack = new ScrollTrack(this,motion.Stop,MoveTo);
+            HorizontalTrack = new ScrollTrack(this,Finish,x => {
+                HorizontalScrollingOffset = x;
+                SyncTracks();
+            },true);
+            SizeChanged += (s,e) => { Finish(); SyncTracks(); };
+            VisibleChanged += (s,e) => { Finish(); SyncTracks(); };
+            RowsRemoved += (s,e) => { Finish(); SyncTracks(); };
+            RowsAdded += (s,e) => SyncTracks();
+            RowHeightChanged += (s,e) => SyncTracks();
+            ColumnHeadersHeightChanged += (s,e) => SyncTracks();
+            ColumnWidthChanged += (s,e) => ArrangeTracks();
+            Scroll += (s,e) => { if (!moving) { Finish(); SyncTracks(); } };
+        }
+
+        internal Control WithTracks()
+        {
+            frame = new Panel { Dock = DockStyle.Fill, Margin = Margin };
+            Dock = DockStyle.None;
+            frame.Controls.AddRange(new Control[] { this, VerticalTrack, HorizontalTrack });
+            frame.ClientSizeChanged += (s,e) => ArrangeTracks();
+            DpiChangedAfterParent += (s,e) => ArrangeTracks();
+            ArrangeTracks();
+            return frame;
+        }
+
+        int ContentWidth { get { return Columns.GetColumnsWidth(DataGridViewElementStates.Visible); } }
+        int PageHeight { get { return Math.Max(1,ClientSize.Height-DataTop); } }
+        int ScrollLimit { get { return Math.Max(0,Rows.GetRowsHeight(DataGridViewElementStates.Visible)-PageHeight); } }
+        void ArrangeTracks()
+        {
+            if (arranging || frame == null || frame.IsDisposed || IsDisposed) return;
+            arranging = true;
+            try {
+                int width = Math.Max(0,frame.ClientSize.Width-SystemInformation.VerticalScrollBarWidth);
+                int height = frame.ClientSize.Height;
+                // Fill columns adjust their widths when the viewport changes.
+                if (Width != width) Width = width;
+                int bottom = ContentWidth > width ? Math.Min(height,SystemInformation.HorizontalScrollBarHeight) : 0;
+                SetBounds(0,0,width,height-bottom);
+                VerticalTrack.SetBounds(width,0,frame.ClientSize.Width-width,height);
+                HorizontalTrack.SetBounds(0,height-bottom,width,bottom);
+                HorizontalTrack.Visible = bottom > 0;
+            } finally { arranging = false; }
+            SyncTracks();
+        }
+        void SyncTracks()
+        {
+            if (arranging || IsDisposed || Disposing || VerticalTrack == null) return;
+            VerticalTrack.SetRange(VerticalScrollingOffset-offset,ScrollLimit,PageHeight);
+            int frozen = Columns.GetColumnsWidth(DataGridViewElementStates.Visible | DataGridViewElementStates.Frozen);
+            HorizontalTrack.SetRange(HorizontalScrollingOffset,ContentWidth-ClientSize.Width,ClientSize.Width-frozen);
         }
 
         protected override void OnLayout(LayoutEventArgs e)
@@ -61,6 +116,7 @@ namespace SpotifyHostsTray
             motion.Stop();
             if (offset == 0) return;
             offset = 0;
+            SyncTracks();
             InvalidateRows();
         }
         void InvalidateRows()
@@ -79,6 +135,8 @@ namespace SpotifyHostsTray
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            // WinForms may adjust the first row while refilling the grid.
+            SyncTracks();
             // DataGridView selects rows to paint by their unshifted bounds.
             // A narrow dirty strip can also contain the previous row's tail.
             var clip = e.ClipRectangle;
@@ -116,7 +174,7 @@ namespace SpotifyHostsTray
             if (IsCurrentCellInEditMode && !EndEdit()) return;
             int height = Rows[first].Height;
             int count = Math.Max(1,DisplayedRowCount(false));
-            motion.Scroll(e,first*height-offset,(RowCount-count)*height,height,count*height,height);
+            motion.Scroll(e,VerticalScrollingOffset-offset,ScrollLimit,height,count*height,height);
         }
         void MoveTo(int position)
         {
@@ -139,6 +197,7 @@ namespace SpotifyHostsTray
                     }
                 }
                 if (FirstDisplayedScrollingRowIndex != row) offset = 0;
+                SyncTracks();
                 InvalidateRows();
             } finally { moving = false; }
         }
@@ -184,7 +243,6 @@ namespace SpotifyHostsTray
         {
             Dock = DockStyle.Fill;
             AccessibleName = "Домены Spotify";
-            BorderStyle = BorderStyle.FixedSingle;
             RowHeadersVisible = ColumnHeadersVisible = false;
             AllowUserToAddRows = AllowUserToDeleteRows = AllowUserToResizeRows = AllowUserToResizeColumns = false;
             MultiSelect = false;

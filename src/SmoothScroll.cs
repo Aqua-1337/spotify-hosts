@@ -37,13 +37,16 @@ namespace SpotifyHostsTray
             lastFrame = 0;
             if (!owner.Visible || !owner.IsHandleCreated) return;
             window = owner.FindForm();
-            if (window == null || !window.ContainsFocus || window.WindowState == FormWindowState.Minimized) {
+            if (window == null || window.WindowState == FormWindowState.Minimized) {
                 Complete();
                 return;
             }
             window.Deactivate += Deactivated;
             window.Resize += Resized;
-            clock = new FrameClock(owner,FrameClock.RefreshRate(window),Advance);
+            // Windows can deliver wheel input to a background window. Requesting
+            // activation for that input can flash the taskbar button.
+            int rate = FrameClock.RefreshRate(window);
+            clock = new FrameClock(owner,window.ContainsFocus ? rate : Math.Min(rate,60),Advance);
         }
         void Deactivated(object sender, EventArgs e) { Complete(); }
         void Resized(object sender, EventArgs e)
@@ -112,45 +115,70 @@ namespace SpotifyHostsTray
         }
     }
 
-    sealed class ScrollPage : TabPage
-    {
-        readonly WheelMotion motion;
-        internal ScrollPage(string title) : base(title)
-        {
-            motion = new WheelMotion(this, y => VerticalScroll.Value = Math.Max(0,Math.Min(y,VerticalScroll.Maximum)));
-        }
-        protected override void OnScroll(ScrollEventArgs e)
-        {
-            motion.Stop();
-            base.OnScroll(e);
-        }
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            if (VerticalScroll.Visible && motion.Scroll(e,-AutoScrollPosition.Y,
-                VerticalScroll.Maximum-VerticalScroll.LargeChange+1,Font.Height,ClientSize.Height)) return;
-            base.OnMouseWheel(e);
-        }
-    }
-
     // RichEdit exposes a pixel position, including for wrapped lines.
     class ScrollText : RichTextBox
     {
         const int GetPosition = 0x400+221, SetPosition = 0x400+222;
+        const int SetMargins = 0x00D3, BothMargins = 3;
+        const int VerticalBar = -5, Unavailable = 1;
+        [StructLayout(LayoutKind.Sequential)]
+        struct BarInfo
+        {
+            public int Size, Left, Top, Right, Bottom, Button, ThumbTop, ThumbBottom, Reserved;
+            public int State, Up, Above, Thumb, Below, Down;
+        }
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr unused, ref Point position);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr flags, IntPtr value);
+        [DllImport("user32.dll")] static extern bool GetScrollBarInfo(IntPtr window,int id,ref BarInfo info);
         [DllImport("user32.dll")] static extern bool GetScrollRange(IntPtr window, int bar, out int min, out int max);
         readonly WheelMotion motion;
+        readonly ScrollTrack track;
 
         internal ScrollText()
         {
             Multiline = true; ScrollBars = RichTextBoxScrollBars.ForcedVertical;
-            Font = new Font("Consolas",10); BorderStyle = BorderStyle.FixedSingle;
+            Font = new Font("Consolas",10); BorderStyle = BorderStyle.None;
             BackColor = Theme.Background; ForeColor = Theme.Text;
             DetectUrls = false; Dock = DockStyle.Fill; Margin = Padding.Empty;
-            motion = new WheelMotion(this,y => {
-                var point = new Point(0,y);
-                SendMessage(Handle,SetPosition,IntPtr.Zero,ref point);
-            });
-            TextChanged += (s,e) => motion.Stop();
+            motion = new WheelMotion(this,ScrollTo);
+            track = new ScrollTrack(this,motion.Stop,ScrollTo);
+            TextChanged += (s,e) => { motion.Stop(); SyncTrack(); };
+            VScroll += (s,e) => SyncTrack();
+            ClientSizeChanged += (s,e) => SyncTrack();
+            HandleCreated += (s,e) => SetTextMargins();
+            DpiChangedAfterParent += (s,e) => SetTextMargins();
+            FontChanged += (s,e) => SetTextMargins();
+        }
+        internal Control WithTrack() { return ScrollTrack.Frame(this,track); }
+        void ScrollTo(int y)
+        {
+            var point = new Point(0,y);
+            SendMessage(Handle,SetPosition,IntPtr.Zero,ref point);
+            SyncTrack();
+        }
+        int ScrollLimit()
+        {
+            int min,max;
+            if (!GetScrollRange(Handle,1,out min,out max)) return 0;
+            int limit=max-min+1-ClientSize.Height;
+            if (limit<=0) return 0;
+            // RichEdit keeps its last range when a shorter text disables scrolling.
+            var info = new BarInfo { Size=Marshal.SizeOf(typeof(BarInfo)) };
+            return GetScrollBarInfo(Handle,VerticalBar,ref info) && (info.State & Unavailable)!=0 ? 0 : limit;
+        }
+        void SyncTrack()
+        {
+            if (IsHandleCreated && track!=null)
+                track.SetRange(ScrollY,ScrollLimit(),ClientSize.Height);
+        }
+        void SetTextMargins()
+        {
+            // RichEdit draws its scrollbar inside the border. Pad the text only
+            // so the scrollbar and its hit area line up with the grids.
+            if (!IsHandleCreated) return;
+            int inset = LogicalToDeviceUnits(6);
+            SendMessage(Handle,SetMargins,new IntPtr(BothMargins),new IntPtr(inset | (inset << 16)));
+            SyncTrack();
         }
         internal int ScrollY {
             get {
@@ -168,12 +196,11 @@ namespace SpotifyHostsTray
         {
             if (motion != null && m.Msg == 0x115) motion.Stop(); // WM_VSCROLL
             if (motion != null && m.Msg == 0x20A) {
-                int min,max;
                 var wheel = new MouseEventArgs(MouseButtons.None,0,0,0,(short)(m.WParam.ToInt64() >> 16));
-                if (GetScrollRange(Handle,1,out min,out max) &&
-                    motion.Scroll(wheel,ScrollY,max-min+1-ClientSize.Height,Font.Height,ClientSize.Height)) return;
+                if (motion.Scroll(wheel,ScrollY,ScrollLimit(),Font.Height,ClientSize.Height)) return;
             }
             base.WndProc(ref m);
+            if (m.Msg==0x115 || m.Msg==0xB6 || m.Msg==0x000C) SyncTrack();
         }
     }
 }

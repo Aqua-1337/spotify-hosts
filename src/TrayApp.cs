@@ -553,11 +553,11 @@ namespace SpotifyHostsTray
         }
     }
 
-    class MainForm : Form, IMessageFilter
+    class MainForm : Form
     {
         readonly TrayContext app;
         readonly Label status, detail, schedule, installed;
-        readonly DataGridView grid, sourceGrid;
+        readonly ScrollGrid grid, sourceGrid;
         readonly TextBox domainInput;
         readonly ScrollText resultDetail, hostsPreview, addresses;
         readonly LogView logs;
@@ -579,7 +579,8 @@ namespace SpotifyHostsTray
         string workerFeedback;
         bool updatingRows, userNavigated;
         bool readHostsDuringCheck;
-        bool draggingWindow, refreshAfterDrag;
+        bool draggingWindow, refreshAfterDrag, compactActions;
+        bool partialSelection;
         internal string ActiveIp = "";
         readonly Dictionary<string, DataGridViewRow> serverRows = new Dictionary<string, DataGridViewRow>();
         public MainForm(TrayContext context)
@@ -615,6 +616,9 @@ namespace SpotifyHostsTray
                 bool compact = ClientSize.Height < Font.Height*24;
                 compactHeader = compact;
                 title.Visible = !compact;
+                int pad = compact ? 0 : 12*DeviceDpi/96;
+                header.Padding = new Padding(header.Padding.Left,pad,header.Padding.Right,pad);
+                if (update != null) SetUpdateCaption(compact);
                 header.Visible = !compact || update != null;
             };
             ClientSizeChanged += (s,e) => { if (!draggingWindow && compactHeader != (ClientSize.Height < Font.Height*24)) fitHeader(); };
@@ -650,7 +654,7 @@ namespace SpotifyHostsTray
             actions.Controls.AddRange(new Control[] { check, cancel, apply });
             grid = new ScrollGrid { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
                 AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-                MultiSelect = false, BackgroundColor = Theme.Background, BorderStyle = BorderStyle.None, EnableHeadersVisualStyles = false,
+                MultiSelect = false, BackgroundColor = Theme.Background, EnableHeadersVisualStyles = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, GridColor = Theme.Border };
             grid.ColumnHeadersDefaultCellStyle.BackColor = Theme.Panel; grid.ColumnHeadersDefaultCellStyle.ForeColor = Theme.Muted;
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
@@ -668,7 +672,7 @@ namespace SpotifyHostsTray
             grid.KeyDown += (s, e) => userNavigated = true;
             resultDetail = new ScrollText(); resultDetail.ReadOnly = true;
             hostsPreview = new ScrollText(); hostsPreview.ReadOnly = true;
-            var panes = new OverviewPanes(grid, resultDetail, hostsPreview, app.Settings, (top, bottom) => {
+            var panes = new OverviewPanes(grid.WithTracks(), resultDetail.WithTrack(), hostsPreview.WithTrack(), app.Settings, (top, bottom) => {
                 if (app.Settings.OverviewTop == top && app.Settings.OverviewBottom == bottom) return;
                 app.Settings.OverviewTop = top; app.Settings.OverviewBottom = bottom;
                 if (!Program.Preview) {
@@ -679,15 +683,11 @@ namespace SpotifyHostsTray
             panes.Margin = Padding.Empty;
             home.Controls.Add(status, 0, 0); home.Controls.Add(detail, 0, 1); home.Controls.Add(schedule, 0, 2);
             home.Controls.Add(actions, 0, 3); home.Controls.Add(panes, 0, 4);
-            // Measure wrapped labels and the action row at the current DPI. Allow the
-            // panes to shrink before scrolling the entire tab on a short screen.
-            home.Layout += (s, e) => {
-                var heights = home.GetRowHeights();
-                if (heights.Length != 5) return;
-                int minimum = heights.Take(4).Sum() + home.Padding.Vertical + panes.Margin.Vertical + panes.MinimumContentHeight;
-                if (home.MinimumSize.Height != minimum) home.MinimumSize = new Size(0, minimum);
-            };
-            AddScrollableContent(overview, home);
+            // Only the three panes scroll. Keep the overview anchored even if a
+            // transient layout (a DPI change or wrapped status) needs more space.
+            overview.AutoScroll = false;
+            overview.Controls.Add(home);
+            FitOverview(home,actions,panes);
 
             var settings = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false,
                 Margin = Padding.Empty, Padding = new Padding(Theme.Inset) };
@@ -770,7 +770,8 @@ namespace SpotifyHostsTray
             presets.Controls.AddRange(new Control[] { recommended, coreOnly });
             routes.Controls.Add(presets, 0, 0); routes.SetColumnSpan(presets, 2);
             domains = new DomainGrid();
-            routes.Controls.Add(domains, 0, 1); routes.SetColumnSpan(domains, 2);
+            var domainTable = domains.WithTracks();
+            routes.Controls.Add(domainTable, 0, 1); routes.SetColumnSpan(domainTable, 2);
             domainInput = new TextBox { BackColor = Theme.Background, ForeColor = Theme.Text,
                 BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas",10) };
             domainInput.Anchor = AnchorStyles.Left; domainInput.AccessibleName = "Свой домен Spotify";
@@ -794,7 +795,8 @@ namespace SpotifyHostsTray
             routes.Controls.Add(ipTitle,0,4); routes.SetColumnSpan(ipTitle,2);
             addresses = new ScrollText();
             addresses.Margin = new Padding(0,0,0,Theme.Gap);
-            routes.Controls.Add(addresses,0,5); routes.SetColumnSpan(addresses,2);
+            var addressBox=addresses.WithTrack();
+            routes.Controls.Add(addressBox,0,5); routes.SetColumnSpan(addressBox,2);
             domainNote = Theme.Label("", 9, Theme.Muted);
             domainNote.Margin = Padding.Empty;
             routes.Controls.Add(domainNote, 0, 6); routes.SetColumnSpan(domainNote, 2);
@@ -842,12 +844,12 @@ namespace SpotifyHostsTray
             sourceDefaults.Click+=(s,e)=>ConfirmReset(Editor.Sources);
             sourceSave.Click+=(s,e)=>Save(Editor.Sources);
             sourceGrid.Margin = new Padding(0,0,0,Theme.Gap);
-            sourceLayout.Controls.Add(sourceActions,0,0); sourceLayout.Controls.Add(sourceGrid,0,1);
+            sourceLayout.Controls.Add(sourceActions,0,0); sourceLayout.Controls.Add(sourceGrid.WithTracks(),0,1);
             var sourcesHint = Theme.Label("Обычный DNS даёт прямые IP. Их проверку для API можно включить в настройках.\nДля обложек программа также пробует IP из других источников и адреса, добавленные вручную.",9,Theme.Muted);
             sourcesHint.Margin = Padding.Empty;
             sourceLayout.Controls.Add(sourcesHint,0,2);
             sourcesPage = new EditorPage(sourcePage,sourceLayout,app.Cancel,sourceSave,sourceDefaults);
-            logs = new LogView(); history.Padding = new Padding(Theme.Inset); history.Controls.Add(logs);
+            logs = new LogView(); history.Padding = new Padding(Theme.Inset); history.Controls.Add(logs.WithTrack());
             tabs.SelectedIndexChanged += (s, e) => { RefreshLog(true); app.ScheduleWake(); };
             tabs.SelectedIndexChanged += (s, e) => {
                 if (tabs.SelectedTab != options) {
@@ -863,11 +865,8 @@ namespace SpotifyHostsTray
                 app.Changed -= RefreshStatus; if (Icon != null) Icon.Dispose();
             };
             FormClosing += (s, e) => { if (!app.Exiting) { e.Cancel = true; Hide(); } };
-            VisibleChanged += (s,e) => {
-                if (Visible) Application.AddMessageFilter(this);
-                else { Application.RemoveMessageFilter(this); ClearWorkerNotice(); }
-            };
-            Disposed += (s,e) => { Application.RemoveMessageFilter(this); workerNotice.Dispose(); };
+            VisibleChanged += (s,e) => { if (!Visible) ClearWorkerNotice(); };
+            Disposed += (s,e) => workerNotice.Dispose();
             LoadSettings();
             if (!Program.Preview && !app.Installed) {
                 tabs.SelectedIndex = 1;
@@ -882,38 +881,71 @@ namespace SpotifyHostsTray
                 BeginInvoke((Action)FitWorkingArea);
             };
         }
-        // Observe only wheel messages dispatched to this window. Let the original
-        // message reach the control once, after Windows has had a chance to focus us.
-        bool IMessageFilter.PreFilterMessage(ref Message message)
+
+        static TabPage Page(string name) { return new TabPage(name) { BackColor = Theme.Panel, ForeColor = Theme.Text }; }
+        void UpdateActionCaption()
         {
-            const int MouseWheel = 0x020A;
-            if (message.Msg == MouseWheel && !ContainsFocus && Visible && Enabled &&
-                WindowState != FormWindowState.Minimized && WheelTargetsWindow(message))
-                Activate();
-            return false;
+            string caption = partialSelection ? "Применить частично" : "Применить выбранный";
+            apply.Text = compactActions ? (partialSelection ? "Частично" : "Применить") : caption;
+            apply.AccessibleName = caption;
         }
 
-        internal bool WheelTargetsWindow(Message message)
+        void FitOverview(TableLayoutPanel home, FlowLayoutPanel actions, OverviewPanes panes)
         {
-            if ((short)(message.WParam.ToInt64() >> 16) == 0) return false;
-            var target = Control.FromChildHandle(message.HWnd);
-            if (target == null || target.FindForm() != this) return false;
-            // WM_MOUSEWHEEL uses signed screen coordinates, also on monitors to the left.
-            var screenPoint = new Point(unchecked((int)message.LParam.ToInt64()));
-            return ClientRectangle.Contains(PointToClient(screenPoint));
-        }
-
-        static TabPage Page(string name) { return new ScrollPage(name) { BackColor = Theme.Panel, ForeColor = Theme.Text, AutoScroll = true }; }
-        static void AddScrollableContent(TabPage page, Control content)
-        {
-            page.Controls.Add(content);
-            // AutoScrollMinSize is not DPI-scaled by WinForms, unlike MinimumSize.
-            // Keep it in sync after every layout, including monitor changes.
-            page.Layout += (s, e) => {
-                if (page.AutoScrollMinSize != content.MinimumSize) page.AutoScrollMinSize = content.MinimumSize;
+            var tip = new ToolTip();
+            home.Disposed += (s,e) => tip.Dispose();
+            bool fitting = false;
+            int lastUnit = 0;
+            foreach (Button button in actions.Controls) button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Action fit = () => {
+                if (fitting || home.ClientSize.Width < 1 || home.ClientSize.Height < 1) return;
+                fitting = true;
+                home.SuspendLayout();
+                try {
+                    int width = Math.Max(1,home.ClientSize.Width-home.Padding.Horizontal);
+                    int unit = Font.Height;
+                    bool narrow = width < unit*29;
+                    if (compactActions != narrow || lastUnit != unit) {
+                        compactActions = narrow;
+                        lastUnit = unit;
+                        check.Text = narrow ? "Проверить" : "Проверить сейчас";
+                        cancel.Text = narrow ? "Стоп" : "Остановить";
+                        UpdateActionCaption();
+                        int side = narrow ? unit/5 : unit*2/3;
+                        foreach (Button button in actions.Controls) {
+                            button.MinimumSize = new Size(narrow ? 0 : unit*5,unit*2);
+                            button.Padding = new Padding(side,unit/6,side,unit/6);
+                        }
+                    }
+                    var size = new Size(width,0);
+                    int available = home.ClientSize.Height-panes.MinimumContentHeight-actions.GetPreferredSize(size).Height;
+                    int titleHeight = status.GetPreferredSize(size).Height + status.Margin.Vertical;
+                    int infoHeight = detail.GetPreferredSize(size).Height + detail.Margin.Vertical;
+                    int timeHeight = schedule.GetPreferredSize(size).Height + schedule.Margin.Vertical;
+                    int pad = titleHeight+infoHeight+timeHeight+home.Padding.Horizontal <= available ? home.Padding.Left : 0;
+                    home.Padding = new Padding(home.Padding.Left,pad,home.Padding.Right,pad);
+                    available -= titleHeight + 2*pad;
+                    bool showInfo = available >= infoHeight;
+                    bool showTime = available >= timeHeight + (showInfo ? infoHeight : 0);
+                    detail.Visible = showInfo;
+                    schedule.Visible = showTime;
+                    // Keep both messages available when only the heading fits.
+                    string extra = (showInfo ? "" : detail.Text) + (showTime ? "" : "\n" + schedule.Text);
+                    tip.SetToolTip(status,extra.Trim());
+                } finally {
+                    home.ResumeLayout(true);
+                    fitting = false;
+                }
             };
-            page.AutoScrollMinSize = content.MinimumSize;
+            foreach (Control item in new Control[]{home,status,detail,schedule}) {
+                item.FontChanged += (s,e) => fit();
+                item.TextChanged += (s,e) => fit();
+            }
+            home.ClientSizeChanged += (s,e) => fit();
+            home.DpiChangedAfterParent += (s,e) => fit();
+            fit();
         }
+
         static FlowLayoutPanel ActionBar()
         {
             return new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -1053,10 +1085,16 @@ namespace SpotifyHostsTray
         {
             if (!app.Settings.CheckUpdates && !app.Updates.ShowManualResult) latest = null;
             update = latest;
-            updateLink.Text = latest == null ? "" : "Доступно обновление\n" + latest.Number + " · GitHub ↗";
+            SetUpdateCaption(ClientSize.Height < Font.Height*24);
             updateLink.Visible = latest != null;
-            updateLink.LinkArea = new LinkArea(0, latest == null ? 0 : updateLink.Text.Length);
             updateLink.TabStop = latest != null;
+        }
+        void SetUpdateCaption(bool compact)
+        {
+            string text = update == null ? "" : "Доступно обновление" + (compact ? " " : "\n") + update.Number + " · GitHub ↗";
+            if (updateLink.Text == text) return;
+            updateLink.Text = text;
+            updateLink.LinkArea = new LinkArea(0,text.Length);
         }
         internal void ShowLog() { tabs.SelectedIndex = 4; }
         internal bool LogOpen { get { return tabs.SelectedIndex == 4; } }
@@ -1148,7 +1186,8 @@ namespace SpotifyHostsTray
             resultDetail.ShowText(text);
             apply.Enabled = !app.Busy && app.Installed && selected != null && selected.Good && selected.CoverCheckComplete &&
                 selected.Routes.Count > 0 && !Program.Preview;
-            apply.Text = selected != null && selected.Good && !Probe.IsComplete(selected) ? "Применить частично" : "Применить выбранный";
+            partialSelection = selected != null && selected.Good && !Probe.IsComplete(selected);
+            UpdateActionCaption();
         }
         void SyncResults()
         {
