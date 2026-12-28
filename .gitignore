@@ -19,6 +19,11 @@
 !/docs/images/
 !/docs/images/overview.png
 !/.github/
+!/.github/ACCESSIBILITY.md
+!/.github/CODE_OF_CONDUCT.md
+!/.github/CONTRIBUTING.md
+!/.github/PULL_REQUEST_TEMPLATE.md
+!/.github/SECURITY.md
 !/.github/ISSUE_TEMPLATE/
 !/.github/ISSUE_TEMPLATE/bug_report.yml
 !/.github/workflows/
